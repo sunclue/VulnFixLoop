@@ -1,0 +1,39 @@
+{
+  "case": {
+    "case_id": "config-theme",
+    "base_commit": "mock-baseline-v1",
+    "description": "去除主题配置两端的空白，并继续支持默认主题。",
+    "source": "def resolve_theme(value):\n    return value or 'system'\n",
+    "observations": ["config-theme.json#/case/description"]
+  },
+  "scenarios": {
+    "success": {
+      "checks": [
+        {"status": "passed", "check_id": "trim-theme", "detail": "模拟检查确认主题值已去除两端的空白。"}
+      ]
+    },
+    "regression": {
+      "checks": [
+        {"status": "regression", "check_id": "default-theme", "detail": "模拟检查发现纯空白配置没有回退到默认主题。"},
+        {"status": "passed", "check_id": "default-theme", "detail": "模拟检查确认默认主题回退已恢复。"}
+      ]
+    },
+    "root-conflict": {
+      "checks": [
+        {"status": "conflict", "check_id": "normalize-before-default", "detail": "新增模拟观测表明应先规范化，再决定是否回退。"},
+        {"status": "passed", "check_id": "normalize-before-default", "detail": "模拟检查接受基于新根因工件的候选。"}
+      ]
+    },
+    "infra-error": {
+      "checks": [
+        {"status": "error", "check_id": "fixture-environment", "detail": "模拟评测环境中断，无法判定。"}
+      ]
+    },
+    "missing-evidence": {
+      "observations": [],
+      "checks": [
+        {"status": "error", "check_id": "fixture-environment", "detail": "没有可用的基线观测。"}
+      ]
+    }
+  }
+}
