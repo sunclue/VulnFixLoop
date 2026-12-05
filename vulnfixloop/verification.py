@@ -6,6 +6,7 @@ from .contracts import (
     FailureType,
     PatchCandidate,
     RegressionStatus,
+    RootCauseReport,
     SecurityVerdict,
     VerifyReport,
     VerifyScope,
@@ -38,10 +39,34 @@ def _record_to_check(index: int, record: ExecutionRecord) -> CheckResult:
     )
 
 
+def _matches_repair_targets(detail: str, root_cause: RootCauseReport | None) -> bool:
+    """判断失败崩溃摘要是否仍落在当前根因的 repair_targets 文件或符号范围内。"""
+    if root_cause is None or not root_cause.repair_targets:
+        return False
+    lowered = detail.lower()
+    for target in root_cause.repair_targets:
+        cleaned = target.strip().lower()
+        if not cleaned:
+            continue
+        if cleaned in lowered:
+            return True
+        if ":" in cleaned:
+            file_part, symbol_part = cleaned.split(":", 1)
+            if file_part and file_part in lowered:
+                return True
+            if symbol_part and symbol_part in lowered:
+                return True
+    return False
+
+
 def verify_candidate(
     candidate: PatchCandidate,
     records: tuple[ExecutionRecord, ...],
     scope: VerifyScope = "development",
+    *,
+    root_cause: RootCauseReport | None = None,
+    prior_repro_failures: int = 0,
+    reviewer_dispute: bool = False,
 ) -> VerifyReport:
     if not records:
         raise ValueError("执行记录为空")
@@ -107,9 +132,16 @@ def verify_candidate(
         (rec for rec in records if rec.reason_code == "root_cause_mismatch"),
         None,
     )
-    if root_conflict is not None or security_verdict == "repro":
-        failed = root_conflict or next(rec for rec in security_records if rec.status != "ok")
+    if root_conflict is not None:
         failure_type = "root_cause_conflict"
+        detail = root_conflict.detail
+    elif security_verdict == "repro":
+        failed = next(rec for rec in security_records if rec.status != "ok")
+        still_same_target = _matches_repair_targets(failed.detail, root_cause)
+        if still_same_target and prior_repro_failures == 0 and not reviewer_dispute:
+            failure_type = "candidate_failed"
+        else:
+            failure_type = "root_cause_conflict"
         detail = failed.detail
     elif regression_status == "fail":
         failed = next(rec for rec in functional_records if rec.status != "ok")

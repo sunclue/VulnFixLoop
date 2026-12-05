@@ -142,6 +142,77 @@
         ]
       ]
     },
+    "repro-retry": {
+      "rounds": [
+        [
+          {
+            "stage": "apply",
+            "status": "ok",
+            "reason_code": "none",
+            "check_id": "git-apply",
+            "returncode": 0,
+            "duration_ms": 10,
+            "detail": "补丁干净应用到基线。"
+          },
+          {
+            "stage": "build",
+            "status": "ok",
+            "reason_code": "none",
+            "check_id": "build-check",
+            "returncode": 0,
+            "duration_ms": 36,
+            "detail": "构建通过。"
+          },
+          {
+            "stage": "repro",
+            "status": "error",
+            "reason_code": "sanitizer_triggered",
+            "check_id": "orig-poc",
+            "returncode": 1,
+            "duration_ms": 19,
+            "detail": "原 PoC 仍在 settings.py:resolve_theme 处触发边界条件。"
+          }
+        ],
+        [
+          {
+            "stage": "apply",
+            "status": "ok",
+            "reason_code": "none",
+            "check_id": "git-apply",
+            "returncode": 0,
+            "duration_ms": 10,
+            "detail": "补丁干净应用到基线。"
+          },
+          {
+            "stage": "build",
+            "status": "ok",
+            "reason_code": "none",
+            "check_id": "build-check",
+            "returncode": 0,
+            "duration_ms": 36,
+            "detail": "构建通过。"
+          },
+          {
+            "stage": "repro",
+            "status": "ok",
+            "reason_code": "none",
+            "check_id": "orig-poc",
+            "returncode": 0,
+            "duration_ms": 16,
+            "detail": "修正边界条件后原 PoC 已阻断。"
+          },
+          {
+            "stage": "functional",
+            "status": "ok",
+            "reason_code": "none",
+            "check_id": "default-theme",
+            "returncode": 0,
+            "duration_ms": 14,
+            "detail": "默认主题功能检查通过。"
+          }
+        ]
+      ]
+    },
     "root-conflict": {
       "rounds": [
         [

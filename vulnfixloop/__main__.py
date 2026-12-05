@@ -1,11 +1,13 @@
 import argparse
 from pathlib import Path
+from uuid import uuid4
 
 from .artifacts import save_run
 from .contracts import Budget
 from .diagnosis import analyze
 from .graph import build_graph
 from .harness import MockHarness
+from .observability import Tracer, create_tracer
 from .patching import propose_patch
 from .verification import verify_candidate
 
@@ -13,6 +15,7 @@ FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "config-theme.json"
 SCENARIOS = (
     "success",
     "regression",
+    "repro-retry",
     "root-conflict",
     "infra-error",
     "missing-evidence",
@@ -25,6 +28,8 @@ def run_demo(
     max_attempts: int = 3,
     max_tool_calls: int = 15,
     max_duration_ms: int = 600_000,
+    *,
+    tracer: Tracer | None = None,
 ):
     budget = Budget(
         max_attempts=max_attempts,
@@ -32,13 +37,27 @@ def run_demo(
         max_duration_ms=max_duration_ms,
     )
     harness = MockHarness.from_file(FIXTURE, scenario)
+    active_tracer = tracer or create_tracer(
+        run_id=uuid4().hex,
+        case_id=harness.fixture["case"]["case_id"],
+        metadata={"mode": "mock", "scenario": scenario},
+    )
     graph = build_graph(
-        harness.load_case, analyze, propose_patch, harness.check_candidate, verify_candidate
+        harness.load_case,
+        analyze,
+        propose_patch,
+        harness.check_candidate,
+        verify_candidate,
+        tracer=active_tracer,
     )
-    return graph.invoke(
-        {"budget": budget},
-        config={"recursion_limit": max_attempts * 3 + 4},
-    )
+    invoke_config: dict = {"recursion_limit": max_attempts * 3 + 4}
+    callbacks = active_tracer.langchain_callbacks()
+    if callbacks:
+        invoke_config["callbacks"] = callbacks
+    try:
+        return graph.invoke({"budget": budget}, config=invoke_config)
+    finally:
+        active_tracer.flush()
 
 
 def main():

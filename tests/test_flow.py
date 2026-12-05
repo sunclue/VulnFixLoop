@@ -5,7 +5,8 @@ from tempfile import TemporaryDirectory
 
 from vulnfixloop.__main__ import run_demo
 from vulnfixloop.artifacts import save_run
-from vulnfixloop.contracts import ExecutionRecord, PatchCandidate
+from vulnfixloop.contracts import EvidenceRef, ExecutionRecord, PatchCandidate, RootCauseReport
+from vulnfixloop.observability import MemoryTracer
 from vulnfixloop.verification import verify_candidate
 
 
@@ -137,6 +138,89 @@ class FlowTest(unittest.TestCase):
             summary = json.loads((run_dir / "summary.json").read_text(encoding="utf-8"))
             self.assertEqual(summary["status"], "not_reproducible")
             self.assertFalse((run_dir / "root_cause.json").exists())
+
+    def test_repro_retry_stays_in_patch_on_first_same_target_failure(self):
+        tracer = MemoryTracer(run_id="r1", case_id="config-theme")
+        state = run_demo("repro-retry", max_attempts=3, tracer=tracer)
+        first, second = state["rounds"]
+        self.assertEqual(state["status"], "passed")
+        self.assertEqual(first[2].security_verdict, "repro")
+        self.assertEqual(first[2].failure_type, "candidate_failed")
+        self.assertEqual(second[2].security_verdict, "blocked")
+        self.assertEqual([step[0].root_cause_version for step in state["rounds"]], [1, 1])
+        self.assertEqual(len(state["analyses"]), 1)
+        self.assertTrue(tracer.flushed)
+        span_names = [evt["name"] for evt in tracer.events if evt["type"] == "span"]
+        self.assertEqual(
+            span_names,
+            [
+                "stage.prepare",
+                "stage.diagnose",
+                "stage.patch",
+                "stage.verify",
+                "stage.patch",
+                "stage.verify",
+                "stage.finish",
+            ],
+        )
+
+    def test_repro_routing_escalates_on_shift_repeat_or_reviewer_dispute(self):
+        rc = RootCauseReport(
+            case_id="c1",
+            base_commit="abc",
+            version=1,
+            status="ready",
+            claim="bounds check",
+            evidence_refs=(
+                EvidenceRef("e1", "source", "src/a.c", "parse_hdr", "missing check"),
+            ),
+            repair_targets=("src/a.c:parse_hdr",),
+            preserve=("keep empty valid",),
+        )
+        candidate = PatchCandidate("c1", "abc", 1, "--- a/src/a.c\n+++ b/src/a.c\n-x\n+y\n")
+        base_ok = (
+            ExecutionRecord(candidate.patch_id, "apply", "ok", "none", "apply", 0, 5, "l#0", "ok"),
+            ExecutionRecord(candidate.patch_id, "build", "ok", "none", "build", 0, 20, "l#1", "ok"),
+        )
+        same_target = (
+            *base_ok,
+            ExecutionRecord(
+                candidate.patch_id,
+                "repro",
+                "error",
+                "sanitizer_triggered",
+                "orig-poc",
+                1,
+                15,
+                "l#2",
+                "ASAN crash in parse_hdr at src/a.c:42",
+            ),
+        )
+        shifted_target = (
+            *base_ok,
+            ExecutionRecord(
+                candidate.patch_id,
+                "repro",
+                "error",
+                "sanitizer_triggered",
+                "orig-poc",
+                1,
+                15,
+                "l#2",
+                "ASAN crash in decode_body at src/b.c:99",
+            ),
+        )
+        first_same = verify_candidate(candidate, same_target, "development", root_cause=rc, prior_repro_failures=0)
+        repeat_same = verify_candidate(candidate, same_target, "development", root_cause=rc, prior_repro_failures=1)
+        disputed = verify_candidate(
+            candidate, same_target, "development", root_cause=rc, prior_repro_failures=0, reviewer_dispute=True
+        )
+        shifted = verify_candidate(candidate, shifted_target, "development", root_cause=rc, prior_repro_failures=0)
+
+        self.assertEqual(first_same.failure_type, "candidate_failed")
+        self.assertEqual(repeat_same.failure_type, "root_cause_conflict")
+        self.assertEqual(disputed.failure_type, "root_cause_conflict")
+        self.assertEqual(shifted.failure_type, "root_cause_conflict")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,231 @@
+import os
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from vulnfixloop.contracts import Usage
+from vulnfixloop.llm import LLMConfig, OpenAICompatibleClient
+from vulnfixloop.observability import (
+    LangfuseSettings,
+    LangfuseTracer,
+    MemoryTracer,
+    NoopTracer,
+    create_tracer,
+    load_dotenv,
+)
+from vulnfixloop.tools import (
+    EditBlock,
+    apply_edit_blocks_to_diff,
+    check_patch,
+    list_files,
+    read_file,
+    search_code,
+)
+
+
+def _init_git_repo(root: Path) -> None:
+    (root / "src").mkdir()
+    (root / "tests").mkdir()
+    (root / "src" / "parser.c").write_text(
+        "int parse_len(int n) {\n    if (n < 0) return -1;\n    return n;\n}\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    (root / "src" / "blob.bin").write_bytes(b"\x00\x01\x02\x03")
+    (root / "tests" / "test_parser.c").write_text("int main() { return 0; }\n", encoding="utf-8")
+    (root / "Makefile").write_text("all:\n\techo ok\n", encoding="utf-8")
+
+    subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True)
+    subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
+
+
+class ToolsTest(unittest.TestCase):
+    def test_readonly_tools_and_path_guards(self):
+        tracer = MemoryTracer()
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _init_git_repo(root)
+
+            listed = list_files(root, tracer=tracer)
+            self.assertIn("src/parser.c", listed.files)
+            self.assertFalse(any(p.startswith(".git/") for p in listed.files))
+
+            found = search_code(root, r"parse_len", path_glob="src/*", tracer=tracer)
+            self.assertEqual(len(found.hits), 1)
+            self.assertEqual(found.hits[0].path, "src/parser.c")
+            self.assertEqual(found.hits[0].line_no, 1)
+
+            sliced = read_file(root, "src/parser.c", start_line=1, end_line=2, tracer=tracer)
+            self.assertIn("1: int parse_len(int n) {", sliced.content)
+            self.assertEqual(sliced.total_lines, 4)
+
+            with self.assertRaises(ValueError):
+                read_file(root, "../outside.txt")
+            with self.assertRaises(ValueError):
+                read_file(root, "src/blob.bin")
+
+            span_names = [e["name"] for e in tracer.events]
+            self.assertEqual(span_names, ["tool.list_files", "tool.search_code", "tool.read_file"])
+
+    def test_edit_blocks_and_check_patch_against_real_git(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _init_git_repo(root)
+
+            diff = apply_edit_blocks_to_diff(
+                root,
+                [
+                    EditBlock(
+                        file="src/parser.c",
+                        old_block="    if (n < 0) return -1;\n",
+                        new_block="    if (n < 0 || n > 1024) return -1;\n",
+                    )
+                ],
+            )
+            checked = check_patch(root, diff)
+            self.assertTrue(checked.ok, checked.errors)
+            self.assertEqual(checked.files, ("src/parser.c",))
+
+            # 保护文件与路径穿越必须被拦截
+            with self.assertRaises(ValueError):
+                apply_edit_blocks_to_diff(
+                    root,
+                    [EditBlock("tests/test_parser.c", "return 0;", "return 1;")],
+                )
+            bad_test_diff = (
+                "--- a/tests/test_parser.c\n"
+                "+++ b/tests/test_parser.c\n"
+                "@@ -1 +1 @@\n"
+                "-int main() { return 0; }\n"
+                "+int main() { return 1; }\n"
+            )
+            blocked = check_patch(root, bad_test_diff)
+            self.assertFalse(blocked.ok)
+            self.assertTrue(any("禁止修改测试或评测目录" in err for err in blocked.errors))
+
+            bad_ctx_diff = (
+                "--- a/src/parser.c\n"
+                "+++ b/src/parser.c\n"
+                "@@ -1,2 +1,2 @@\n"
+                "-int nonexistent() {\n"
+                "+int changed() {\n"
+            )
+            bad_apply = check_patch(root, bad_ctx_diff)
+            self.assertFalse(bad_apply.ok)
+            self.assertTrue(any("git apply --check 失败" in err for err in bad_apply.errors))
+
+            # 原始仓库必须零修改
+            status = subprocess.run(
+                ["git", "status", "--porcelain"], cwd=root, capture_output=True, text=True, check=True
+            )
+            self.assertEqual(status.stdout.strip(), "")
+
+
+class LLMAndObservabilityTest(unittest.TestCase):
+    def test_llm_client_reads_env_and_emits_tracer_generation(self):
+        tracer = MemoryTracer()
+        captured: dict = {}
+
+        def fake_post(url, headers, payload, timeout_s):
+            captured["url"] = url
+            captured["headers"] = headers
+            captured["payload"] = payload
+            captured["timeout_s"] = timeout_s
+            return {
+                "model": "gpt-4o-mini-2026",
+                "choices": [{"message": {"content": '{"edits": []}'}}],
+                "usage": {"prompt_tokens": 120, "completion_tokens": 30},
+            }
+
+        with TemporaryDirectory() as tmp:
+            env_file = Path(tmp) / ".env"
+            env_file.write_text(
+                "VULNFIXLOOP_API_BASE=https://api.example.com/v1/\n"
+                "VULNFIXLOOP_API_KEY=sk-test-123\n"
+                "VULNFIXLOOP_MODEL=gpt-4o-mini\n",
+                encoding="utf-8",
+            )
+            with patch.dict(os.environ, {}, clear=True):
+                config = LLMConfig.from_env(env_file)
+                client = OpenAICompatibleClient(config, tracer=tracer, post_fn=fake_post)
+                resp = client.chat(
+                    [{"role": "user", "content": "fix it"}],
+                    name="patcher.generate",
+                )
+
+        self.assertEqual(captured["url"], "https://api.example.com/v1/chat/completions")
+        self.assertEqual(captured["headers"]["Authorization"], "Bearer sk-test-123")
+        self.assertEqual(resp.content, '{"edits": []}')
+        self.assertEqual(resp.usage.prompt_tokens, 120)
+        self.assertEqual(resp.usage.completion_tokens, 30)
+        self.assertEqual(len(tracer.events), 1)
+        self.assertEqual(tracer.events[0]["type"], "generation")
+        self.assertEqual(tracer.events[0]["name"], "patcher.generate")
+
+    def test_langfuse_settings_and_noop_fallback(self):
+        with TemporaryDirectory() as tmp:
+            env_file = Path(tmp) / ".env"
+            env_file.write_text(
+                "VULNFIXLOOP_LANGFUSE_ENABLED=auto\n"
+                "LANGFUSE_PUBLIC_KEY=\n"
+                "LANGFUSE_SECRET_KEY=\n",
+                encoding="utf-8",
+            )
+            with patch.dict(os.environ, {"EXISTING": "keep"}, clear=True):
+                load_dotenv(env_file)
+                self.assertEqual(os.environ["EXISTING"], "keep")
+                settings = LangfuseSettings.from_env(env_file)
+                self.assertFalse(settings.should_enable)
+                tracer = create_tracer(run_id="r1", case_id="c1", env_file=env_file)
+                self.assertIsInstance(tracer, NoopTracer)
+
+    def test_langfuse_tracer_delegates_to_client(self):
+        calls: list[tuple] = []
+
+        class FakeSpan:
+            def end(self, **kwargs):
+                calls.append(("span.end", kwargs))
+
+        class FakeTrace:
+            def span(self, **kwargs):
+                calls.append(("trace.span", kwargs))
+                return FakeSpan()
+
+            def generation(self, **kwargs):
+                calls.append(("trace.generation", kwargs))
+
+        class FakeClient:
+            def trace(self, **kwargs):
+                calls.append(("client.trace", kwargs))
+                return FakeTrace()
+
+            def flush(self):
+                calls.append(("client.flush", {}))
+
+        tracer = LangfuseTracer(FakeClient(), "cb-token", "run-1", "case-1", {"mode": "test"})
+        self.assertEqual(tracer.langchain_callbacks(), ["cb-token"])
+        with tracer.span("stage.patch", {"attempt": 1}) as sp:
+            sp.set_output({"patch_id": "abc"})
+        tracer.generation(
+            "patcher",
+            "gpt-4o-mini",
+            [{"role": "user", "content": "hi"}],
+            "diff",
+            Usage(prompt_tokens=10, completion_tokens=5, duration_ms=50),
+        )
+        tracer.flush()
+
+        names = [item[0] for item in calls]
+        self.assertEqual(
+            names,
+            ["client.trace", "trace.span", "span.end", "trace.generation", "client.flush"],
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

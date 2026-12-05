@@ -1,5 +1,6 @@
 from collections.abc import Callable
-from typing import TypedDict
+import inspect
+from typing import Any, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
@@ -14,6 +15,7 @@ from .contracts import (
     VerifyReport,
     VerifyScope,
 )
+from .observability import NoopTracer, Tracer
 
 
 class RunState(TypedDict):
@@ -44,6 +46,23 @@ def _budget_exhausted(budget: Budget, usage: Usage, attempts_used: int) -> bool:
     )
 
 
+def _invoke_verify(
+    verify_candidate: Callable[..., VerifyReport],
+    candidate: PatchCandidate,
+    records: tuple[ExecutionRecord, ...],
+    scope: VerifyScope,
+    root_cause: RootCauseReport,
+    prior_repro_failures: int,
+) -> VerifyReport:
+    params = inspect.signature(verify_candidate).parameters
+    kwargs: dict[str, Any] = {}
+    if "root_cause" in params:
+        kwargs["root_cause"] = root_cause
+    if "prior_repro_failures" in params:
+        kwargs["prior_repro_failures"] = prior_repro_failures
+    return verify_candidate(candidate, records, scope, **kwargs)
+
+
 def build_graph(
     load_case: Callable[[], CaseInput],
     analyze: Callable[[CaseInput, VerifyReport | None, int, Budget], RootCauseReport],
@@ -51,15 +70,21 @@ def build_graph(
         [CaseInput, RootCauseReport, tuple[VerifyReport, ...], Budget], PatchCandidate
     ],
     check_candidate: Callable[[CaseInput, PatchCandidate, int], tuple[ExecutionRecord, ...]],
-    verify_candidate: Callable[
-        [PatchCandidate, tuple[ExecutionRecord, ...], VerifyScope], VerifyReport
-    ],
+    verify_candidate: Callable[..., VerifyReport],
+    *,
+    tracer: Tracer | None = None,
 ):
+    active_tracer = tracer or NoopTracer()
+
     def prepare(state: RunState):
         budget = state["budget"]
         if budget.max_attempts < 1 or budget.max_tool_calls < 1 or budget.max_duration_ms < 1:
             raise ValueError("预算上限必须全部大于零")
-        case = load_case()
+        with active_tracer.span("stage.prepare") as span:
+            case = load_case()
+            span.set_output(
+                {"case_id": case.case_id, "baseline_reproduced": case.baseline_reproduced}
+            )
         return {
             "case": case,
             "usage": Usage(),
@@ -82,12 +107,17 @@ def build_graph(
     def diagnose(state: RunState):
         analyses = state["analyses"]
         case = state["case"]
+        version = len(analyses) + 1
         remaining = _remaining_budget(state["budget"], state["usage"], len(state["rounds"]))
-        report = analyze(case, state.get("verify"), len(analyses) + 1, remaining)
+        with active_tracer.span(
+            "stage.diagnose", {"case_id": case.case_id, "version": version}
+        ) as span:
+            report = analyze(case, state.get("verify"), version, remaining)
+            span.set_output({"version": report.version, "status": report.status})
         if (report.case_id, report.base_commit, report.version) != (
             case.case_id,
             case.base_commit,
-            len(analyses) + 1,
+            version,
         ):
             raise ValueError("根因工件与当前案例或版本不匹配")
         new_usage = state["usage"].add(report.usage)
@@ -115,8 +145,14 @@ def build_graph(
         case = state["case"]
         report = state["analyses"][-1]
         feedback = tuple(round_[2] for round_ in state["rounds"])
+        attempt = len(feedback) + 1
         remaining = _remaining_budget(state["budget"], state["usage"], len(feedback))
-        candidate = propose_patch(case, report, feedback, remaining)
+        with active_tracer.span(
+            "stage.patch",
+            {"attempt": attempt, "root_cause_version": report.version},
+        ) as span:
+            candidate = propose_patch(case, report, feedback, remaining)
+            span.set_output({"patch_id": candidate.patch_id})
         if (candidate.case_id, candidate.base_commit, candidate.root_cause_version) != (
             case.case_id,
             case.base_commit,
@@ -128,7 +164,7 @@ def build_graph(
         new_usage = state["usage"].add(candidate.usage)
         event = {
             "stage": "patch",
-            "attempt": len(feedback) + 1,
+            "attempt": attempt,
             "patch_id": candidate.patch_id,
             "root_cause_version": report.version,
             "tool_calls": candidate.usage.tool_calls,
@@ -142,10 +178,40 @@ def build_graph(
 
     def verify(state: RunState):
         candidate = state["candidate"]
-        records = check_candidate(state["case"], candidate, len(state["rounds"]) + 1)
-        if not records:
-            raise ValueError("执行记录为空")
-        report = verify_candidate(candidate, records, "development")
+        current_rc = state["analyses"][-1]
+        attempt = len(state["rounds"]) + 1
+        prior_repro_failures = sum(
+            1
+            for prev_cand, _, prev_verify in state["rounds"]
+            if prev_cand.root_cause_version == current_rc.version
+            and prev_verify.security_verdict == "repro"
+        )
+        with active_tracer.span(
+            "stage.verify",
+            {
+                "attempt": attempt,
+                "patch_id": candidate.patch_id,
+                "prior_repro_failures": prior_repro_failures,
+            },
+        ) as span:
+            records = check_candidate(state["case"], candidate, attempt)
+            if not records:
+                raise ValueError("执行记录为空")
+            report = _invoke_verify(
+                verify_candidate,
+                candidate,
+                records,
+                "development",
+                current_rc,
+                prior_repro_failures,
+            )
+            span.set_output(
+                {
+                    "security_verdict": report.security_verdict,
+                    "regression_status": report.regression_status,
+                    "failure_type": report.failure_type,
+                }
+            )
         if (report.case_id, report.patch_id) != (candidate.case_id, candidate.patch_id):
             raise ValueError("验证报告与候选补丁不匹配")
         if report.scope != "development":
@@ -191,6 +257,8 @@ def build_graph(
             status = "inconclusive"
         else:
             status = "budget_exhausted"
+        with active_tracer.span("stage.finish") as span:
+            span.set_output({"status": status})
         return {
             "status": status,
             "trajectory": (*state["trajectory"], {"stage": "finish", "status": status}),
