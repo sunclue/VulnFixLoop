@@ -3,37 +3,259 @@
     "case_id": "config-theme",
     "base_commit": "mock-baseline-v1",
     "description": "去除主题配置两端的空白，并继续支持默认主题。",
+    "snapshot_ref": "mock://fixtures/config-theme",
+    "lang": "python",
+    "sanitizer": "none",
+    "work_dir": "/workspace/config-theme",
     "source": "def resolve_theme(value):\n    return value or 'system'\n",
-    "observations": ["config-theme.json#/case/description"]
+    "baseline_reproduced": true,
+    "observation_refs": [
+      {
+        "evidence_id": "obs-01",
+        "kind": "observation",
+        "artifact_ref": "config-theme.json#/case/description",
+        "locator": "resolve_theme",
+        "summary": "带空白的主题配置未规范化，导致下游校验失败。"
+      }
+    ]
   },
   "scenarios": {
     "success": {
-      "checks": [
-        {"status": "passed", "check_id": "trim-theme", "detail": "模拟检查确认主题值已去除两端的空白。"}
+      "rounds": [
+        [
+          {
+            "stage": "apply",
+            "status": "ok",
+            "reason_code": "none",
+            "check_id": "git-apply",
+            "returncode": 0,
+            "duration_ms": 12,
+            "detail": "补丁干净应用到基线。"
+          },
+          {
+            "stage": "build",
+            "status": "ok",
+            "reason_code": "none",
+            "check_id": "build-check",
+            "returncode": 0,
+            "duration_ms": 40,
+            "detail": "构建通过。"
+          },
+          {
+            "stage": "repro",
+            "status": "ok",
+            "reason_code": "none",
+            "check_id": "trim-theme",
+            "returncode": 0,
+            "duration_ms": 18,
+            "detail": "原始复现输入已不再触发异常。"
+          },
+          {
+            "stage": "functional",
+            "status": "ok",
+            "reason_code": "none",
+            "check_id": "default-theme",
+            "returncode": 0,
+            "duration_ms": 15,
+            "detail": "默认主题功能检查通过。"
+          }
+        ]
       ]
     },
     "regression": {
-      "checks": [
-        {"status": "regression", "check_id": "default-theme", "detail": "模拟检查发现纯空白配置没有回退到默认主题。"},
-        {"status": "passed", "check_id": "default-theme", "detail": "模拟检查确认默认主题回退已恢复。"}
+      "rounds": [
+        [
+          {
+            "stage": "apply",
+            "status": "ok",
+            "reason_code": "none",
+            "check_id": "git-apply",
+            "returncode": 0,
+            "duration_ms": 10,
+            "detail": "补丁干净应用到基线。"
+          },
+          {
+            "stage": "build",
+            "status": "ok",
+            "reason_code": "none",
+            "check_id": "build-check",
+            "returncode": 0,
+            "duration_ms": 38,
+            "detail": "构建通过。"
+          },
+          {
+            "stage": "repro",
+            "status": "ok",
+            "reason_code": "none",
+            "check_id": "trim-theme",
+            "returncode": 0,
+            "duration_ms": 16,
+            "detail": "原始复现输入已阻断。"
+          },
+          {
+            "stage": "functional",
+            "status": "error",
+            "reason_code": "test_failed",
+            "check_id": "default-theme",
+            "returncode": 1,
+            "duration_ms": 14,
+            "detail": "功能检查发现纯空白配置没有回退到默认主题。"
+          }
+        ],
+        [
+          {
+            "stage": "apply",
+            "status": "ok",
+            "reason_code": "none",
+            "check_id": "git-apply",
+            "returncode": 0,
+            "duration_ms": 10,
+            "detail": "补丁干净应用到基线。"
+          },
+          {
+            "stage": "build",
+            "status": "ok",
+            "reason_code": "none",
+            "check_id": "build-check",
+            "returncode": 0,
+            "duration_ms": 35,
+            "detail": "构建通过。"
+          },
+          {
+            "stage": "repro",
+            "status": "ok",
+            "reason_code": "none",
+            "check_id": "trim-theme",
+            "returncode": 0,
+            "duration_ms": 16,
+            "detail": "原始复现输入已阻断。"
+          },
+          {
+            "stage": "functional",
+            "status": "ok",
+            "reason_code": "none",
+            "check_id": "default-theme",
+            "returncode": 0,
+            "duration_ms": 14,
+            "detail": "默认主题回退功能已恢复。"
+          }
+        ]
       ]
     },
     "root-conflict": {
-      "checks": [
-        {"status": "conflict", "check_id": "normalize-before-default", "detail": "新增模拟观测表明应先规范化，再决定是否回退。"},
-        {"status": "passed", "check_id": "normalize-before-default", "detail": "模拟检查接受基于新根因工件的候选。"}
+      "rounds": [
+        [
+          {
+            "stage": "apply",
+            "status": "ok",
+            "reason_code": "none",
+            "check_id": "git-apply",
+            "returncode": 0,
+            "duration_ms": 11,
+            "detail": "补丁干净应用到基线。"
+          },
+          {
+            "stage": "build",
+            "status": "ok",
+            "reason_code": "none",
+            "check_id": "build-check",
+            "returncode": 0,
+            "duration_ms": 39,
+            "detail": "构建通过。"
+          },
+          {
+            "stage": "repro",
+            "status": "error",
+            "reason_code": "root_cause_mismatch",
+            "check_id": "normalize-before-default",
+            "returncode": 1,
+            "duration_ms": 20,
+            "detail": "新增观测表明应先规范化，再决定是否回退。"
+          }
+        ],
+        [
+          {
+            "stage": "apply",
+            "status": "ok",
+            "reason_code": "none",
+            "check_id": "git-apply",
+            "returncode": 0,
+            "duration_ms": 10,
+            "detail": "补丁干净应用到基线。"
+          },
+          {
+            "stage": "build",
+            "status": "ok",
+            "reason_code": "none",
+            "check_id": "build-check",
+            "returncode": 0,
+            "duration_ms": 36,
+            "detail": "构建通过。"
+          },
+          {
+            "stage": "repro",
+            "status": "ok",
+            "reason_code": "none",
+            "check_id": "normalize-before-default",
+            "returncode": 0,
+            "duration_ms": 17,
+            "detail": "基于新版根因工件的候选已阻断原复现。"
+          },
+          {
+            "stage": "functional",
+            "status": "ok",
+            "reason_code": "none",
+            "check_id": "default-theme",
+            "returncode": 0,
+            "duration_ms": 15,
+            "detail": "默认主题功能检查通过。"
+          }
+        ]
       ]
     },
     "infra-error": {
-      "checks": [
-        {"status": "error", "check_id": "fixture-environment", "detail": "模拟评测环境中断，无法判定。"}
+      "rounds": [
+        [
+          {
+            "stage": "apply",
+            "status": "ok",
+            "reason_code": "none",
+            "check_id": "git-apply",
+            "returncode": 0,
+            "duration_ms": 10,
+            "detail": "补丁干净应用到基线。"
+          },
+          {
+            "stage": "build",
+            "status": "error",
+            "reason_code": "infra_error",
+            "check_id": "fixture-environment",
+            "returncode": null,
+            "duration_ms": 50,
+            "detail": "模拟评测环境中断，无法判定。"
+          }
+        ]
       ]
     },
     "missing-evidence": {
-      "observations": [],
-      "checks": [
-        {"status": "error", "check_id": "fixture-environment", "detail": "没有可用的基线观测。"}
+      "observation_refs": [],
+      "rounds": [
+        [
+          {
+            "stage": "repro",
+            "status": "error",
+            "reason_code": "missing_observation",
+            "check_id": "fixture-environment",
+            "returncode": null,
+            "duration_ms": 0,
+            "detail": "没有可用的基线观测。"
+          }
+        ]
       ]
+    },
+    "not-reproducible": {
+      "baseline_reproduced": false,
+      "rounds": []
     }
   }
 }
