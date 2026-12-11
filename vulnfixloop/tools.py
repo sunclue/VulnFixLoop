@@ -7,6 +7,7 @@ import fnmatch
 from pathlib import Path
 import re
 import subprocess
+from time import monotonic
 
 from .observability import NoopTracer, Tracer
 
@@ -74,6 +75,8 @@ def _resolve_repo_path(repo_root: Path, rel_path: str) -> tuple[Path, str]:
         rel = target.relative_to(root).as_posix()
     except ValueError as exc:
         raise ValueError(f"路径越界（不允许跳出仓库根目录）: {rel_path}") from exc
+    if any(part.lower() in IGNORED_DIRS for part in Path(rel).parts):
+        raise ValueError(f"Excluded repository path: {rel_path}")
     return target, rel
 
 
@@ -127,7 +130,7 @@ def list_files(
             entries = sorted(current.iterdir(), key=lambda p: p.name)
             subdirs = []
             for entry in entries:
-                if entry.name in IGNORED_DIRS:
+                if entry.name in IGNORED_DIRS or entry.is_symlink() or entry.is_junction():
                     continue
                 if entry.is_dir():
                     subdirs.append(entry)
@@ -167,7 +170,11 @@ def search_code(
         all_files = list_files(root, max_entries=10_000).files
         hits: list[SearchHit] = []
         truncated = False
+        deadline = monotonic() + 5
         for rel in all_files:
+            if monotonic() >= deadline:
+                truncated = True
+                break
             if path_glob and not fnmatch.fnmatch(rel, path_glob):
                 continue
             file_path = root / rel
@@ -178,6 +185,9 @@ def search_code(
                 continue
             text = raw.decode("utf-8", errors="replace")
             for line_no, line in enumerate(text.splitlines(), start=1):
+                if monotonic() >= deadline:
+                    truncated = True
+                    break
                 if regex.search(line):
                     if len(hits) >= max_hits:
                         truncated = True

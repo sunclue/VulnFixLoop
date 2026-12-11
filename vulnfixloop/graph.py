@@ -112,7 +112,10 @@ def build_graph(
         with active_tracer.span(
             "stage.diagnose", {"case_id": case.case_id, "version": version}
         ) as span:
-            report = analyze(case, state.get("verify"), version, remaining)
+            context = {}
+            if analyses and "previous_report" in inspect.signature(analyze).parameters:
+                context["previous_report"] = analyses[-1]
+            report = analyze(case, state.get("verify"), version, remaining, **context)
             span.set_output({"version": report.version, "status": report.status})
         if (report.case_id, report.base_commit, report.version) != (
             case.case_id,

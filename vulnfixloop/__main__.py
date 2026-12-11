@@ -4,7 +4,7 @@ from uuid import uuid4
 
 from .artifacts import save_run
 from .contracts import Budget
-from .diagnosis import analyze
+from .mock_diagnosis import analyze
 from .graph import build_graph
 from .harness import MockHarness
 from .observability import Tracer, create_tracer
