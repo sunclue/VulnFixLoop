@@ -55,15 +55,22 @@ flowchart TD
 
 ## 开始运行
 
-使用 Python 3.13。在此仓库根目录执行以下命令：
+在仓库根目录创建虚拟环境。以下离线流程已在 Linux 和 Python 3.12 上验证。真实案例使用 WSL2 或 Linux、Docker 和模型 API，先完成案例准入与 R0 配置。
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+VULNFIXLOOP_LANGFUSE_ENABLED=false .venv/bin/python -m vulnfixloop --scenario root-conflict
+VULNFIXLOOP_LANGFUSE_ENABLED=false .venv/bin/python -m unittest discover -s tests -v
+```
+
+Windows PowerShell 下可以运行模拟场景和离线测试。
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 # 模拟联调模式
 .\.venv\Scripts\python.exe -m vulnfixloop --scenario root-conflict
-# 真实案例闭环模式（按 B0–B3 / 消融配置装配全部模块）
-.\.venv\Scripts\python.exe -m vulnfixloop --mode live --case-dir data/public/case-001 --profile b3
 # 运行全量单元测试与端到端集成测试
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
@@ -72,7 +79,9 @@ Linux 或 macOS 上使用 `.venv/bin/python`。默认场景 `success`。输出�
 
 ### 配置在线 R0 功能检查
 
-真实案例先通过 G0 准入。使用默认 `run_case()` 时，可以同时采用以下两种功能检查。每轮候选只构建一次，原 PoC、冒烟命令和公开功能输入共用该轮的容器。
+真实案例先准备公开和私有视图，移除公开源码快照中的 `.git`，确认 `verify_public_view_isolation(public_dir)` 返回 `[]`。再单独执行 G0 准入，确认空补丁复现、参考补丁阻断。`run_case()` 读取已记录的基线状态，不会自动运行 G0。具体顺序见 [案例准入说明](AGENTS.md#4-wsl2--docker-运行与实测命令)。
+
+默认 `run_case()` 支持同时采用以下两种功能检查。每轮候选只构建一次，原 PoC、冒烟命令和公开功能输入共用该轮的容器。
 
 - **公开功能输入**放在 `data/public/<case_id>/r0/`，每个文件是一条已审核、正常运行应返回 0 的公开样例。入口按文件名排序并分配 `r0-001` 等编号。目录只允许普通文件，不放说明文件、子目录、符号链接或私有素材。
 - **公开测试命令**通过可重复的 `--dev-smoke-cmd 'ID=命令'` 指定。命令在容器的项目工作目录内执行。示例中的 `./app --help` 需要换成目标项目支持的命令。命令按参数解析，复合 shell 语法不会自动展开。
@@ -85,7 +94,7 @@ Linux 或 macOS 上使用 `.venv/bin/python`。默认场景 `success`。输出�
 
 自行注入 Harness 时，由调用方设置 `dev_smoke_commands` 和 `dev_functional_inputs`。R0 检查进程状态和运行异常。需要精确比较输出时，请使用自带断言的公开测试命令。
 
-查看 `trajectory.jsonl` 中每轮 `verify.coverage` 对应的阶段记录，可以区分 `pass`、`fail`、`skipped` 和 `inconclusive`。`not_configured` 表示未配置，`short_circuit` 表示上游阶段提前结束。`summary.json` 的 `verification.stages` 汇总各轮检查数和耗时，`verification.reviewer_usage` 已计入总 `usage`，无需再次相加。
+查看 `trajectory.jsonl` 中 `stage` 为 `verify` 的事件，其 `coverage` 字段按阶段区分 `pass`、`fail`、`skipped` 和 `inconclusive`。`not_configured` 表示未配置，`short_circuit` 表示上游阶段提前结束。`summary.json` 的 `verification.stages` 汇总各轮检查数和耗时，`verification.reviewer_usage` 已计入总 `usage`，无需再次相加。
 
 ### 模拟场景
 
@@ -121,4 +130,4 @@ Linux 或 macOS 上使用 `.venv/bin/python`。默认场景 `success`。输出�
 | Verification（丁） | [verification.py](vulnfixloop/verification.py) | [docs/specs/verification.md](docs/specs/verification.md) | 独立规则裁判、`repro` 失败分流与可选语义 Reviewer |
 | Oracle & Eval（丁） | [oracle.py](vulnfixloop/oracle.py)、[eval_pipeline.py](vulnfixloop/eval_pipeline.py)、[pipeline_cli.py](vulnfixloop/pipeline_cli.py) | [docs/specs/oracle-eval.md](docs/specs/oracle-eval.md) | 案例准入、私有评测基线、冻结补丁评测、B0–B3 与消融指标复算 |
 
-完整 SEC-Bench 结构与端到端模块走查见 [docs/secbench-walkthrough.md](docs/secbench-walkthrough.md)。编排入口 `build_graph()` 接收各模块函数，联调时可逐个替换；真实仓库补丁生成可直接实例化 `LLMPatcher(OpenAICompatibleClient(LLMConfig.from_env()), tracer=tracer)` 注入 `build_graph()`。
+完整 SEC-Bench 结构与端到端模块走查见 [docs/secbench-walkthrough.md](docs/secbench-walkthrough.md)。编排入口 `build_graph()` 接收各模块函数，联调时可逐个替换。协作开发时请遵循 [AGENTS.md](AGENTS.md) 中的验收与文档同步要求。
