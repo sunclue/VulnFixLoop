@@ -5,11 +5,11 @@
 ## 本地布局
 
 - 仓库：`D:\SE\VulnFixLoop`，分支 `codex/harness-a`。
-- 大文件目录：`E:\VulnFixLoop\data\public`、`data\private`、`logs`。
+- 大文件目录：`E:\VulnFixLoop\data\public`、`data\private`、`logs`（公开/私有数据与完整日志）。
+- Docker 数据盘：`D:\VulnFixLoopData\docker-data.ext4`（256 GiB 逻辑容量、NTFS 稀疏文件，实际占用约 28 GiB），挂载到 WSL 的 `/var/lib/vulnfixloop`。原先放在 E 盘 USB 机械硬盘上实测直接写只有约 6 MB/s，镜像解包与 `docker commit` 慢到不可用；迁移到 D 盘 NVMe SSD 后写约 85–99 MB/s。Docker 与 containerd 分别写入 `/var/lib/vulnfixloop/docker`、`/var/lib/vulnfixloop/containerd`，启动服务依赖该挂载（`RequiresMountsFor=/var/lib/vulnfixloop`，fstab 为 `noauto`，由 systemd 按需挂载）。
 - Windows 离线测试环境：`E:\VulnFixLoop\.venv-win`，pip 缓存也在 E 盘。
-- 对应 WSL 路径：`/mnt/e/VulnFixLoop/...`。Windows 虚拟环境不能直接在 WSL 使用；Linux 端另建虚拟环境。
-- 本机现已安装 WSL Ubuntu 22.04 内的 Docker Engine 29.10.2。Docker 与 containerd 分别写入 `/var/lib/vulnfixloop/docker`、`/var/lib/vulnfixloop/containerd`；它们共同位于 E 盘的 `docker-data.ext4`（256 GiB 逻辑容量、NTFS 稀疏文件）内，启动服务依赖该挂载。
-- Linux Python 3.13.15 位于 `/var/lib/vulnfixloop/venv`；对应解释器、uv 缓存也在该 E 盘文件中。Windows 侧使用 `wsl -d Ubuntu-22.04 -u root -- docker version` 检查 Docker。
+- 对应 WSL 路径：`/mnt/e/VulnFixLoop/...`。Windows 虚拟环境不能直接在 WSL 使用；Linux 端虚拟环境在 `/var/lib/vulnfixloop/venv`，随 Docker 数据盘一起位于 ext4 镜像内。
+- Windows 侧使用 `wsl -d Ubuntu-22.04 -u root -- docker version` 检查 Docker。迁移与首次挂载见 [scripts/install-docker-wsl.sh](../scripts/install-docker-wsl.sh)。
 
 ## 已实现
 
@@ -17,7 +17,7 @@
 - `EnvResult`、`setup`、`apply_patch`、`build_project`、`run_input` 提供底层执行接口。每次候选创建独立容器，开发期拒绝变体和自定义私有输入；不挂载任何宿主机目录。
 - 完整输出流式写入磁盘，摘要不超过 2 KB，扫描完整日志检测 ASan/MSan/UBSan。应用和构建失败短路，宿主机 exec 超时会停止容器；正常和失败路径都执行容器清理，清理失败明确上报。
 - `prepare_case` 从已下载的 HF 单行 JSON、已导出的漏洞版源码准备双视图。剔除 `.git`，私有保存 gold 与原始元数据；公开 JSON 只使用白名单字段，并脱敏描述中的 CVE 和 URL。
-- `build_gold_image('vulnfixloop/case-001:gold')` 仅在参考补丁应用、构建、原 PoC 验证通过后提交复用镜像。返回执行记录，不给出 `resolved` 业务判定。
+- `build_gold_image('vulnfixloop/case-001:gold')` 仅在参考补丁应用、构建、原 PoC 验证通过后提交复用镜像。返回执行记录，不给出 `resolved` 业务判定。提交超时由 `DockerHarness(commit_timeout_s=...)`（默认 900 秒，可用 `--commit-timeout-s` 覆盖）控制；最初的硬编码 120 秒在真实构建产物上必然超时，故已改为可配置。
 - `python -m vulnfixloop.harness_g0` 依次运行 gold 和空补丁，写出真实执行记录；无 Docker 时失败，不伪造 G0 通过。
 
 ## 配置与接入

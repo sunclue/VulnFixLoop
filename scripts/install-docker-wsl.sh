@@ -3,9 +3,12 @@
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 store=/var/lib/vulnfixloop
-image=/mnt/e/VulnFixLoop/docker-data.ext4
+# Docker/containerd layers live in a loop-mounted ext4 image. The image must be
+# on an SSD volume: the original USB-HDD placement measured ~6 MB/s direct
+# writes, which makes image pulls and `docker commit` take tens of minutes.
+image="${VULNFIXLOOP_DOCKER_IMAGE:-/mnt/d/VulnFixLoopData/docker-data.ext4}"
 test "$(id -u)" = 0
-mountpoint -q /mnt/e
+mkdir -p "$(dirname "$image")"
 test -d /mnt/e/VulnFixLoop
 if ! mountpoint -q "$store"; then
   mkdir -p "$store"
@@ -18,8 +21,8 @@ if ! mountpoint -q "$store"; then
   test "$(blkid -p -s TYPE -o value "$image")" = ext4
   mount -o loop,noatime "$image" "$store"
 fi
-if ! grep -q '^/mnt/e/VulnFixLoop/docker-data.ext4 ' /etc/fstab; then
-  printf '%s\n' '/mnt/e/VulnFixLoop/docker-data.ext4 /var/lib/vulnfixloop ext4 loop,noatime,noauto,nofail 0 0' >> /etc/fstab
+if ! grep -qF "$image /var/lib/vulnfixloop " /etc/fstab; then
+  printf '%s\n' "$image /var/lib/vulnfixloop ext4 loop,noatime,noauto,nofail 0 0" >> /etc/fstab
 fi
 mkdir -p /etc/docker /etc/containerd /etc/apt/keyrings
 if { test -e /etc/docker/daemon.json && ! grep -q '"data-root": "/var/lib/vulnfixloop/docker"' /etc/docker/daemon.json; } ||

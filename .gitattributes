@@ -1,0 +1,5 @@
+# Keep shell and Python sources LF so WSL scripts never receive CRLF endings.
+*.sh text eol=lf
+*.py text eol=lf
+*.json text eol=lf
+*.md text eol=lf
