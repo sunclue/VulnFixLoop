@@ -7,14 +7,12 @@
 """
 
 from collections.abc import Iterator
-from contextlib import contextmanager
-from dataclasses import asdict, dataclass, field
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
 import logging
 import os
 from pathlib import Path
 from typing import Any
-
-from .contracts import Usage
 
 logger = logging.getLogger(__name__)
 
@@ -55,35 +53,41 @@ class LangfuseSettings:
             enabled_mode=mode or "auto",
             public_key=os.environ.get("LANGFUSE_PUBLIC_KEY", "").strip(),
             secret_key=os.environ.get("LANGFUSE_SECRET_KEY", "").strip(),
-            host=os.environ.get("LANGFUSE_HOST", "https://cloud.langfuse.com").strip(),
+            host=(
+                os.environ.get("LANGFUSE_BASE_URL", "").strip()
+                or os.environ.get("LANGFUSE_HOST", "").strip()
+                or cls.host
+            ),
         )
 
     @property
     def should_enable(self) -> bool:
         if self.enabled_mode in ("0", "false", "no", "off"):
             return False
-        has_keys = bool(self.public_key and self.secret_key)
-        if self.enabled_mode in ("1", "true", "yes", "on"):
-            return has_keys
-        return has_keys
+        return bool(self.public_key and self.secret_key)
 
 
 @dataclass
 class SpanHandle:
     output: Any = None
-    metadata: dict[str, Any] = field(default_factory=dict)
 
     def set_output(self, data: Any) -> None:
         self.output = data
 
 
+@dataclass
+class GenerationHandle(SpanHandle):
+    model: str | None = None
+    usage_details: dict[str, int] | None = None
+
+
 class Tracer:
-    """统一追踪接口。"""
+    """统一追踪接口。调用方只传允许上报的结构化摘要。"""
 
     enabled: bool = False
 
-    def langchain_callbacks(self) -> list[Any]:
-        return []
+    def run(self, input_data: dict[str, Any]):
+        return self.span("vulnfixloop-run", input_data, as_type="agent")
 
     @contextmanager
     def span(
@@ -91,29 +95,29 @@ class Tracer:
         name: str,
         input_data: Any = None,
         metadata: dict[str, Any] | None = None,
+        *,
+        as_type: str = "span",
     ) -> Iterator[SpanHandle]:
-        del name, input_data, metadata
         yield SpanHandle()
 
+    @contextmanager
     def generation(
         self,
         name: str,
         model: str,
         input_data: Any,
-        output_data: Any,
-        usage: Usage,
         metadata: dict[str, Any] | None = None,
-    ) -> None:
-        del name, model, input_data, output_data, usage, metadata
+        *,
+        model_parameters: dict[str, Any] | None = None,
+    ) -> Iterator[GenerationHandle]:
+        yield GenerationHandle(model=model)
 
     def flush(self) -> None:
-        return None
+        pass
 
 
 class NoopTracer(Tracer):
-    """零开销默认追踪器。"""
-
-    enabled: bool = False
+    """缺省追踪器。"""
 
 
 class MemoryTracer(Tracer):
@@ -134,81 +138,137 @@ class MemoryTracer(Tracer):
         name: str,
         input_data: Any = None,
         metadata: dict[str, Any] | None = None,
+        *,
+        as_type: str = "span",
     ) -> Iterator[SpanHandle]:
-        handle = SpanHandle(metadata=dict(metadata or {}))
+        handle = SpanHandle()
         try:
             yield handle
         finally:
             self.events.append(
                 {
                     "type": "span",
+                    "as_type": as_type,
                     "name": name,
                     "input": input_data,
                     "output": handle.output,
-                    "metadata": handle.metadata,
+                    "metadata": dict(metadata or {}),
                 }
             )
 
+    @contextmanager
     def generation(
         self,
         name: str,
         model: str,
         input_data: Any,
-        output_data: Any,
-        usage: Usage,
         metadata: dict[str, Any] | None = None,
-    ) -> None:
-        self.events.append(
-            {
-                "type": "generation",
-                "name": name,
-                "model": model,
-                "input": input_data,
-                "output": output_data,
-                "usage": asdict(usage),
-                "metadata": dict(metadata or {}),
-            }
-        )
+        *,
+        model_parameters: dict[str, Any] | None = None,
+    ) -> Iterator[GenerationHandle]:
+        handle = GenerationHandle(model=model)
+        try:
+            yield handle
+        finally:
+            self.events.append(
+                {
+                    "type": "generation",
+                    "name": name,
+                    "model": handle.model,
+                    "input": input_data,
+                    "output": handle.output,
+                    "usage": handle.usage_details,
+                    "metadata": dict(metadata or {}),
+                }
+            )
 
     def flush(self) -> None:
         self.flushed = True
 
 
 class LangfuseTracer(Tracer):
-    """对接 Langfuse SDK（兼容 v2 / v3），所有外部异常安全降级。"""
+    """通过 Langfuse SDK 的当前 observation 上下文嵌套追踪。"""
 
     enabled: bool = True
 
     def __init__(
         self,
         client: Any,
-        callback_handler: Any | None,
-        run_id: str,
-        case_id: str,
+        propagate_attributes: Any,
+        run_id: str = "",
+        case_id: str = "",
         metadata: dict[str, Any] | None = None,
     ):
         self._client = client
-        self._callback_handler = callback_handler
+        self._propagate_attributes = propagate_attributes
         self._run_id = run_id
         self._case_id = case_id
-        self._metadata = dict(metadata or {})
-        self._trace = self._start_trace()
+        self._metadata = {"run_id": run_id, "case_id": case_id, **(metadata or {})}
 
-    def _start_trace(self) -> Any | None:
+    @contextmanager
+    def _observation(
+        self,
+        handle: SpanHandle,
+        *,
+        root: bool = False,
+        **options: Any,
+    ) -> Iterator[None]:
+        stack = ExitStack()
+        observation = None
+        error_type = None
         try:
-            if hasattr(self._client, "trace"):
-                return self._client.trace(
-                    id=self._run_id or None,
-                    name="vulnfixloop-run",
-                    session_id=self._case_id or None,
-                    metadata={"case_id": self._case_id, **self._metadata},
+            try:
+                if root and self._run_id:
+                    options["trace_context"] = {
+                        "trace_id": self._client.create_trace_id(seed=self._run_id),
+                    }
+                observation = stack.enter_context(
+                    self._client.start_as_current_observation(**options)
                 )
-        except Exception as exc:  # pragma: no cover - 仅外部 SDK 运行时触发
-            logger.warning("Langfuse trace 创建失败，已降级: %s", exc)
-        return None
+                if root:
+                    tag = self._metadata.get("mode")
+                    stack.enter_context(
+                        self._propagate_attributes(
+                            session_id=self._case_id or None,
+                            metadata=self._metadata,
+                            tags=[tag] if tag else None,
+                        )
+                    )
+            except Exception:
+                logger.debug("Langfuse observation 初始化失败")
+            try:
+                yield
+            except BaseException as exc:
+                error_type = type(exc).__name__
+                raise
+        finally:
+            if observation is not None:
+                try:
+                    update: dict[str, Any] = {"output": handle.output}
+                    if isinstance(handle, GenerationHandle):
+                        update.update(model=handle.model, usage_details=handle.usage_details)
+                    if error_type:
+                        update.update(level="ERROR", status_message=error_type)
+                    observation.update(**update)
+                except Exception:
+                    logger.debug("Langfuse observation 更新失败")
+            try:
+                # 不将应用异常交给 SDK，避免自动记录异常正文及栈。
+                stack.close()
+            except Exception:
+                logger.debug("Langfuse observation 关闭失败")
 
-    def langchain_callbacks(self) -> list[Any]:
-        return [self._callback_handler] if self._callback_handler is not None else []
+    @contextmanager
+    def run(self, input_data: dict[str, Any]) -> Iterator[SpanHandle]:
+        handle = SpanHandle()
+        with self._observation(
+            handle,
+            root=True,
+            name="vulnfixloop-run",
+            as_type="agent",
+            input={**self._metadata, **input_data},
+        ):
+            yield handle
 
     @contextmanager
     def span(
@@ -216,71 +276,42 @@ class LangfuseTracer(Tracer):
         name: str,
         input_data: Any = None,
         metadata: dict[str, Any] | None = None,
+        *,
+        as_type: str = "span",
     ) -> Iterator[SpanHandle]:
-        handle = SpanHandle(metadata=dict(metadata or {}))
-        lf_span = None
-        try:
-            if self._trace is not None and hasattr(self._trace, "span"):
-                lf_span = self._trace.span(
-                    name=name, input=input_data, metadata=handle.metadata
-                )
-            elif hasattr(self._client, "start_span"):
-                lf_span = self._client.start_span(
-                    name=name, input=input_data, metadata=handle.metadata
-                )
-        except Exception as exc:  # pragma: no cover
-            logger.warning("Langfuse span 创建失败: %s", exc)
-        try:
+        handle = SpanHandle()
+        with self._observation(
+            handle, name=name, as_type=as_type, input=input_data, metadata=metadata
+        ):
             yield handle
-        finally:
-            if lf_span is not None:
-                try:
-                    if hasattr(lf_span, "end"):
-                        lf_span.end(output=handle.output, metadata=handle.metadata)
-                except Exception as exc:  # pragma: no cover
-                    logger.warning("Langfuse span 结束失败: %s", exc)
 
+    @contextmanager
     def generation(
         self,
         name: str,
         model: str,
         input_data: Any,
-        output_data: Any,
-        usage: Usage,
         metadata: dict[str, Any] | None = None,
-    ) -> None:
-        usage_payload = {
-            "input": usage.prompt_tokens,
-            "output": usage.completion_tokens,
-            "total": usage.prompt_tokens + usage.completion_tokens,
-        }
-        try:
-            if self._trace is not None and hasattr(self._trace, "generation"):
-                self._trace.generation(
-                    name=name,
-                    model=model,
-                    input=input_data,
-                    output=output_data,
-                    usage=usage_payload,
-                    metadata={"duration_ms": usage.duration_ms, **(metadata or {})},
-                )
-            elif hasattr(self._client, "start_generation"):
-                gen = self._client.start_generation(
-                    name=name,
-                    model=model,
-                    input=input_data,
-                    metadata={"duration_ms": usage.duration_ms, **(metadata or {})},
-                )
-                gen.end(output=output_data, usage_details=usage_payload)
-        except Exception as exc:  # pragma: no cover
-            logger.warning("Langfuse generation 上报失败: %s", exc)
+        *,
+        model_parameters: dict[str, Any] | None = None,
+    ) -> Iterator[GenerationHandle]:
+        handle = GenerationHandle(model=model)
+        with self._observation(
+            handle,
+            name=name,
+            as_type="generation",
+            input=input_data,
+            model=model,
+            metadata=metadata,
+            model_parameters=model_parameters,
+        ):
+            yield handle
 
     def flush(self) -> None:
         try:
-            if hasattr(self._client, "flush"):
-                self._client.flush()
-        except Exception as exc:  # pragma: no cover
-            logger.warning("Langfuse flush 失败: %s", exc)
+            self._client.flush()
+        except Exception:
+            logger.debug("Langfuse flush 失败")
 
 
 def create_tracer(
@@ -295,44 +326,18 @@ def create_tracer(
         return NoopTracer()
 
     try:
-        from langfuse import Langfuse  # type: ignore[import-not-found]
-    except ImportError:
-        logger.warning(
-            "检测到 Langfuse 环境变量，但未安装 langfuse 包（可执行 pip install -r requirements-dev.txt），已降级为 NoopTracer。"
-        )
-        return NoopTracer()
+        from langfuse import Langfuse, propagate_attributes
+        from opentelemetry.sdk.trace import TracerProvider
 
-    callback_handler = None
-    try:
         client = Langfuse(
             public_key=settings.public_key,
             secret_key=settings.secret_key,
-            host=settings.host,
+            base_url=settings.host,
+            tracer_provider=TracerProvider(shutdown_on_exit=False),
         )
-        try:
-            from langfuse.langchain import CallbackHandler  # type: ignore[import-not-found]
-
-            callback_handler = CallbackHandler()
-        except ImportError:
-            try:
-                from langfuse.callback import CallbackHandler  # type: ignore[import-not-found]
-
-                callback_handler = CallbackHandler(
-                    public_key=settings.public_key,
-                    secret_key=settings.secret_key,
-                    host=settings.host,
-                    session_id=case_id or None,
-                    trace_name="vulnfixloop-run",
-                )
-            except Exception:
-                callback_handler = None
-        return LangfuseTracer(
-            client=client,
-            callback_handler=callback_handler,
-            run_id=run_id,
-            case_id=case_id,
-            metadata=metadata,
-        )
-    except Exception as exc:  # pragma: no cover
-        logger.warning("Langfuse 初始化失败，已降级为 NoopTracer: %s", exc)
+        return LangfuseTracer(client, propagate_attributes, run_id, case_id, metadata)
+    except ImportError:
+        return NoopTracer()
+    except Exception:
+        logger.debug("Langfuse 初始化失败，已降级为 NoopTracer")
         return NoopTracer()

@@ -158,10 +158,17 @@ class FlowTest(unittest.TestCase):
                 "stage.diagnose",
                 "stage.patch",
                 "stage.verify",
+                "stage.reflect",
                 "stage.patch",
                 "stage.verify",
+                "stage.reflect",
                 "stage.finish",
+                "vulnfixloop-run",
             ],
+        )
+        self.assertEqual(
+            [evt["output"]["next_stage"] for evt in tracer.events if evt["name"] == "stage.reflect"],
+            ["patch", "finish"],
         )
 
     def test_repro_routing_escalates_on_shift_repeat_or_reviewer_dispute(self):

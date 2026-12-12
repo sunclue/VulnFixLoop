@@ -94,7 +94,7 @@ flowchart TD
 - 消耗累加来源：
   - `diagnose` 累加 `report.usage`；
   - `patch` 累加 `candidate.usage`；
-  - `verify` 累加 `Usage(duration_ms=sum(r.duration_ms for r in records))`。
+  - `verify` 累加执行记录的 `duration_ms` 和 `report.reviewer_usage`，包括 Reviewer 的模型耗时与 token。预算在阶段间检查，容器初始化和清理时间不包含在记录之和中。
 - 耗尽条件（满足任一即不可开启新一轮）：`len(rounds) >= budget.max_attempts` 或 `usage.tool_calls >= budget.max_tool_calls` 或 `usage.duration_ms >= budget.max_duration_ms`。
 - 递归保护：`graph.invoke(..., config={"recursion_limit": max_attempts * 3 + 4})`。
 
@@ -104,7 +104,7 @@ flowchart TD
 1. `case.baseline_reproduced is False` → **`not_reproducible`**
 2. `analyses` 非空且 `analyses[-1].status == "needs_evidence"` → **`needs_evidence`**
 3. 未产生任何 `verify`（例如 `diagnose` 阶段已耗尽预算）→ **`budget_exhausted`**
-4. `verify.failure_type == "none"` → **`passed`**
+4. `verify.failure_type == "none"` 时，完整闭环要求 `security_verdict == "blocked"`、`regression_status == "pass"`，且 `apply / build / repro / functional` 均执行并通过。若缺少功能证据或有计划内检查未执行，返回 **`inconclusive`**，保留可冻结的候选。显式裁剪验证的配置沿用自身放行条件。
 5. `verify.failure_type == "infra_error"` → **`inconclusive`**
 6. 其余（重试仍失败且预算用尽）→ **`budget_exhausted`**
 
@@ -135,16 +135,18 @@ runs/<run_id>/
 ├── patch.diff                       # 冻结候选的补丁（无候选时不写出）
 ├── verify.json                      # 冻结候选的开发期 VerifyReport
 ├── trajectory.jsonl                 # 每行一个带 step 编号的事件 JSON
-└── summary.json                     # scenario, status, attempts, budget, usage
+└── summary.json                     # scenario, status, attempts, budget, usage, verification
 ```
+
+`trajectory.jsonl` 的 `verify` 事件记录 `attempt`、`patch_id`、分阶段 `coverage`、`reviewer_status` 和 `reviewer_usage`。每个阶段的 `planned` 为计划数，`executed` 为实际记录数，`skipped` 为计划中未执行的数量。未配置时阶段状态为 `skipped` 且计划数为零。`summary.json` 的 `verification` 对所有轮次累加计数和耗时，包含失败轮次。这里的覆盖率描述检查执行情况，不代表源码行覆盖率。
 
 ### 4.2 公共元数据、原子写与 Langfuse 调试追踪
 
 - 所有 JSON 工件顶层必须包含：`schema_version`、`run_id`、`case_id`、`mode`（`mock` 或 `live`）。
 - 正式批跑版本应采用**临时文件写入 + 原子重命名**（`write tmp → fsync → rename`），确保进程被中断时不会留下半截 JSON，支持按已登记工件续跑。
 - **Langfuse 调试集成（`observability.py`）**：
-  - `Orchestrator` 启动单次运行时创建 `Tracer`（与 `run_id`、`case_id`、`scenario`、`mode` 绑定）；
-  - 当环境变量 `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` 已配置且 `VULNFIXLOOP_LANGFUSE_ENABLED` 未设为禁用时，自动挂载 Langfuse trace/span（覆盖 LangGraph 节点、LLM generation、工具调用与 subAgent），并在结束时 `flush()`；
+  - 每次编排调用使用一个 Langfuse 根 observation。根据 `run_id` 生成 trace ID，通过 `case_id` 分组，并记录 `mode` 与 `scenario` 或 `profile`。LangGraph 阶段、模型生成、工具与子 Agent 依照调用关系嵌套。
+  - 上报字段限于明确选定的标识、状态、计数、模型参数和用量。异常通过类别标记。运行结束或抛出异常后关闭 observation 并调用 `flush()`。
   - 未配置或未安装 `langfuse` 时静默降级为 `NoopTracer`，确保离线单测与无网评测环境零故障。`runs/<run_id>/trajectory.jsonl` 始终保持为离线权威数据源。
 
 ---

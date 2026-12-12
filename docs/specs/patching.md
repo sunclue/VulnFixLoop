@@ -82,7 +82,7 @@ Patcher 统一采用**结构化 `search/replace` 编辑块（`[{file, old_block,
 ### 3.4 模型配置与调试追踪接口
 
 - 复用公共 `vulnfixloop/llm.py`（OpenAI 兼容 HTTP 客户端），通过本地 `.env` 或环境变量配置 `VULNFIXLOOP_API_BASE`、`VULNFIXLOOP_API_KEY`、`VULNFIXLOOP_MODEL`（密钥文件已被 `.gitignore` 忽略）。
-- 单次模型调用设置硬超时（如 60 秒）与温度固定（如 `temperature=0.0` 或可配置，便于 B0–B3 复现），并自动把 prompt、输出、token `Usage` 与耗时上报到 `observability.py`（启用 Langfuse 时记录为 generation）。
+- 单次模型调用设置硬超时（如 60 秒）与温度固定（如 `temperature=0.0` 或可配置，便于 B0–B3 复现）。启用 Langfuse 时，generation 记录模型、耗时、已报告的 token 用量、消息数量和响应长度。
 
 ---
 

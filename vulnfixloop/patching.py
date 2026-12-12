@@ -377,6 +377,7 @@ class LLMPatcher:
                 "root_cause_version": root_cause.version,
                 "feedback_rounds": len(feedback),
             },
+            as_type="agent",
         ) as span:
             snippets, usage = self._load_target_snippets(repo_root, root_cause, budget, usage)
             requirements = _collect_repair_requirements(feedback)
@@ -400,7 +401,7 @@ class LLMPatcher:
             while True:
                 response = self.client.chat(
                     messages,
-                    name=f"patcher.rc{root_cause.version}.try{retries_used + 1}",
+                    name="patcher.generate",
                     metadata={
                         "case_id": case.case_id,
                         "root_cause_version": root_cause.version,
@@ -425,7 +426,7 @@ class LLMPatcher:
                             }
                         )
                         continue
-                    span.set_output({"ok": False, "errors": last_errors})
+                    span.set_output({"ok": False, "error_count": len(last_errors)})
                     raise PatchGenerationError(
                         "补丁生成失败：模型响应格式持续无效",
                         errors=tuple(last_errors),
@@ -454,7 +455,7 @@ class LLMPatcher:
                         retries_used += 1
                         messages.append({"role": "user", "content": err})
                         continue
-                    span.set_output({"ok": False, "errors": last_errors})
+                    span.set_output({"ok": False, "error_count": len(last_errors)})
                     raise PatchGenerationError(
                         "补丁生成失败：补读受限且未输出有效 edits",
                         errors=tuple(last_errors),
@@ -480,7 +481,7 @@ class LLMPatcher:
                             }
                         )
                         continue
-                    span.set_output({"ok": False, "errors": last_errors})
+                    span.set_output({"ok": False, "error_count": len(last_errors)})
                     raise PatchGenerationError(
                         "补丁生成失败：编辑块无法转换为有效 diff",
                         errors=tuple(last_errors),
@@ -489,7 +490,7 @@ class LLMPatcher:
 
                 if usage.tool_calls >= budget.max_tool_calls:
                     last_errors.append("剩余工具预算不足，无法执行本地 check_patch 校验")
-                    span.set_output({"ok": False, "errors": last_errors})
+                    span.set_output({"ok": False, "error_count": len(last_errors)})
                     raise PatchGenerationError(
                         "补丁生成失败：工具预算耗尽",
                         errors=tuple(last_errors),
@@ -516,7 +517,7 @@ class LLMPatcher:
                             }
                         )
                         continue
-                    span.set_output({"ok": False, "errors": last_errors})
+                    span.set_output({"ok": False, "error_count": len(last_errors)})
                     raise PatchGenerationError(
                         "补丁生成失败：本地候选检查持续未通过",
                         errors=tuple(last_errors),
@@ -542,7 +543,7 @@ class LLMPatcher:
                             }
                         )
                         continue
-                    span.set_output({"ok": False, "errors": last_errors})
+                    span.set_output({"ok": False, "error_count": len(last_errors)})
                     raise PatchGenerationError(
                         "补丁生成失败：持续产出与历史重复的候选补丁",
                         errors=tuple(last_errors),
@@ -553,7 +554,7 @@ class LLMPatcher:
                     {
                         "ok": True,
                         "patch_id": candidate.patch_id,
-                        "files": check_res.files,
+                        "file_count": len(check_res.files),
                         "retries": retries_used,
                         "extra_reads": extra_reads_used,
                     }

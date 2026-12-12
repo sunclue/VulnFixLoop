@@ -140,3 +140,5 @@ class VerifyReport:
     failure_type: FailureType
     checks: tuple[CheckResult, ...]
     detail: str
+    reviewer_status: Literal["skipped", "completed", "degraded"] = "skipped"
+    reviewer_usage: Usage = Usage()

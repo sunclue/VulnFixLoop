@@ -56,6 +56,8 @@ def verify_candidate(
 | `failure_type` | `Literal["none", "candidate_failed", "root_cause_conflict", "infra_error"]` | 给 `Orchestrator` 做 `REFLECT` 路由的标准化原因码 |
 | `checks` | `tuple[CheckResult, ...]` | 每项检查的 `check_id / stage / result(pass|fail|inconclusive) / evidence_refs / detail` |
 | `detail` | `str` | 面向反馈和报告的核心判定摘要 |
+| `reviewer_status` | `skipped / completed / degraded` | 审查未调用、已完成或调用/解析失败后降级 |
+| `reviewer_usage` | `Usage` | 审查单次实际用量，未调用时为零，解析失败时保留模型已返回的用量 |
 
 ---
 
@@ -64,6 +66,7 @@ def verify_candidate(
 ### 3.1 前置校验
 1. `records` 为空 → 抛出 `ValueError("执行记录为空")`。
 2. 任意 `rec.patch_id != candidate.patch_id` → 抛出 `ValueError("执行记录与候选补丁不匹配")`。
+3. `development` 收到 `stage == "variant"` 的记录时直接拒绝，禁止进入裁判、审查或返工反馈。
 
 ### 3.2 单条 `ExecutionRecord` → `CheckResult` 映射
 
@@ -93,7 +96,7 @@ def verify_candidate(
 4. 否则若 `security_verdict == "inconclusive"`（缺少有效安全执行记录）→ **`infra_error`**
 5. 否则（`security_verdict == "blocked"` 且 `regression_status in {"pass", "inconclusive"}`）→ **`none`**
 
-> 说明：在部分案例无开发期功能测试时（`functional_records` 为空），`regression_status` 诚实记为 `inconclusive`，但只要安全检查通过且无失败，开发期允许放行（`failure_type == "none"`），并在报告中显式披露覆盖率。
+> `failure_type == "none"` 表示没有已知的返工原因。无功能记录时，`regression_status` 为 `inconclusive`，完整闭环的编排器以 `inconclusive` 收尾。未执行的检查在轨迹覆盖记录中标为 `skipped`，三值裁判契约保持不变。
 
 ---
 

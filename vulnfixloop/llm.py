@@ -20,6 +20,7 @@ class LLMConfig:
     model: str
     temperature: float = 0.0
     timeout_s: float = 60.0
+    reasoning_effort: str | None = None
 
     @classmethod
     def from_env(cls, env_file: Path | None = None) -> "LLMConfig":
@@ -29,12 +30,14 @@ class LLMConfig:
         model = os.environ.get("VULNFIXLOOP_MODEL", "gpt-4o-mini").strip()
         temperature = float(os.environ.get("VULNFIXLOOP_TEMPERATURE", "0.0"))
         timeout_s = float(os.environ.get("VULNFIXLOOP_TIMEOUT_S", "60"))
+        raw_effort = os.environ.get("VULNFIXLOOP_REASONING_EFFORT", "").strip()
         return cls(
             api_base=api_base.rstrip("/"),
             api_key=api_key,
             model=model,
             temperature=temperature,
             timeout_s=timeout_s,
+            reasoning_effort=raw_effort or None,
         )
 
 
@@ -93,6 +96,8 @@ class OpenAICompatibleClient:
         }
         if response_format is not None:
             payload["response_format"] = response_format
+        if self.config.reasoning_effort:
+            payload["reasoning_effort"] = self.config.reasoning_effort
 
         url = f"{self.config.api_base}/chat/completions"
         headers = {
@@ -100,30 +105,49 @@ class OpenAICompatibleClient:
             "Content-Type": "application/json",
         }
 
-        started = time.perf_counter()
-        raw = self._post_fn(url, headers, payload, self.config.timeout_s)
-        duration_ms = max(1, int((time.perf_counter() - started) * 1000))
-
-        choices = raw.get("choices") or []
-        if not choices or "message" not in choices[0]:
-            raise ValueError("模型返回格式异常：缺少 choices[0].message")
-        content = choices[0]["message"].get("content") or ""
-
-        raw_usage = raw.get("usage") or {}
-        usage = Usage(
-            tool_calls=0,
-            prompt_tokens=int(raw_usage.get("prompt_tokens", 0) or 0),
-            completion_tokens=int(raw_usage.get("completion_tokens", 0) or 0),
-            duration_ms=duration_ms,
-        )
-        resolved_model = str(raw.get("model") or target_model)
-
-        self.tracer.generation(
+        with self.tracer.generation(
             name=name,
-            model=resolved_model,
-            input_data=list(messages),
-            output_data=content,
-            usage=usage,
+            model=target_model,
+            input_data={
+                "message_count": len(payload["messages"]),
+                "structured_response_requested": response_format is not None,
+            },
             metadata=metadata,
-        )
+            model_parameters={
+                key: payload[key]
+                for key in ("temperature", "reasoning_effort")
+                if key in payload
+            },
+        ) as generation:
+            started = time.perf_counter()
+            raw = self._post_fn(url, headers, payload, self.config.timeout_s)
+            duration_ms = max(1, int((time.perf_counter() - started) * 1000))
+
+            choices = raw.get("choices") or []
+            if not choices or "message" not in choices[0]:
+                raise ValueError("模型返回格式异常：缺少 choices[0].message")
+            content = choices[0]["message"].get("content") or ""
+            raw_usage = raw.get("usage") or {}
+            usage = Usage(
+                tool_calls=0,
+                prompt_tokens=int(raw_usage.get("prompt_tokens", 0) or 0),
+                completion_tokens=int(raw_usage.get("completion_tokens", 0) or 0),
+                duration_ms=duration_ms,
+            )
+            resolved_model = str(raw.get("model") or target_model)
+            generation.model = resolved_model
+            usage_details = {}
+            if raw_usage.get("prompt_tokens") is not None:
+                usage_details["input"] = usage.prompt_tokens
+            if raw_usage.get("completion_tokens") is not None:
+                usage_details["output"] = usage.completion_tokens
+            reported_total = raw_usage.get("total_tokens")
+            if isinstance(reported_total, int):
+                usage_details["total"] = reported_total
+            elif len(usage_details) == 2:
+                usage_details["total"] = usage.prompt_tokens + usage.completion_tokens
+            generation.usage_details = usage_details or None
+            generation.set_output(
+                {"response_chars": len(content) if isinstance(content, str) else None}
+            )
         return LLMResponse(content=content, model=resolved_model, usage=usage, raw=raw)

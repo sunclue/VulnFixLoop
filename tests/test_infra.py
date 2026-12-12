@@ -1,11 +1,13 @@
+import json
 import os
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+from uuid import uuid4
 
-from vulnfixloop.contracts import Usage
+from vulnfixloop.__main__ import run_demo
 from vulnfixloop.llm import LLMConfig, OpenAICompatibleClient
 from vulnfixloop.observability import (
     LangfuseSettings,
@@ -166,6 +168,10 @@ class LLMAndObservabilityTest(unittest.TestCase):
         self.assertEqual(len(tracer.events), 1)
         self.assertEqual(tracer.events[0]["type"], "generation")
         self.assertEqual(tracer.events[0]["name"], "patcher.generate")
+        self.assertEqual(tracer.events[0]["input"]["message_count"], 1)
+        self.assertEqual(tracer.events[0]["usage"], {"input": 120, "output": 30, "total": 150})
+        self.assertNotIn("fix it", repr(tracer.events))
+        self.assertNotIn(resp.content, repr(tracer.events))
 
     def test_langfuse_settings_and_noop_fallback(self):
         with TemporaryDirectory() as tmp:
@@ -184,47 +190,87 @@ class LLMAndObservabilityTest(unittest.TestCase):
                 tracer = create_tracer(run_id="r1", case_id="c1", env_file=env_file)
                 self.assertIsInstance(tracer, NoopTracer)
 
-    def test_langfuse_tracer_delegates_to_client(self):
-        calls: list[tuple] = []
+    def test_langfuse_sdk_exports_nested_observations_and_safe_errors(self):
+        try:
+            from langfuse import Langfuse, propagate_attributes
+            from opentelemetry.sdk.trace import TracerProvider
+            from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+        except ImportError:
+            self.skipTest("optional Langfuse SDK is unavailable")
 
-        class FakeSpan:
-            def end(self, **kwargs):
-                calls.append(("span.end", kwargs))
-
-        class FakeTrace:
-            def span(self, **kwargs):
-                calls.append(("trace.span", kwargs))
-                return FakeSpan()
-
-            def generation(self, **kwargs):
-                calls.append(("trace.generation", kwargs))
-
-        class FakeClient:
-            def trace(self, **kwargs):
-                calls.append(("client.trace", kwargs))
-                return FakeTrace()
-
-            def flush(self):
-                calls.append(("client.flush", {}))
-
-        tracer = LangfuseTracer(FakeClient(), "cb-token", "run-1", "case-1", {"mode": "test"})
-        self.assertEqual(tracer.langchain_callbacks(), ["cb-token"])
-        with tracer.span("stage.patch", {"attempt": 1}) as sp:
-            sp.set_output({"patch_id": "abc"})
-        tracer.generation(
-            "patcher",
-            "gpt-4o-mini",
-            [{"role": "user", "content": "hi"}],
-            "diff",
-            Usage(prompt_tokens=10, completion_tokens=5, duration_ms=50),
+        exporter = InMemorySpanExporter()
+        sdk = Langfuse(
+            public_key=f"pk-lf-{uuid4().hex}",
+            secret_key="sk-lf-offline-test",
+            span_exporter=exporter,
+            tracer_provider=TracerProvider(shutdown_on_exit=False),
+            sample_rate=1.0,
+            tracing_enabled=True,
         )
+        self.addCleanup(sdk.shutdown)
+        tracer = LangfuseTracer(sdk, propagate_attributes, "demo-run", "case-1", {"mode": "mock"})
+        state = run_demo("root-conflict", tracer=tracer)
+        spans = exporter.get_finished_spans()
+        root = next(span for span in spans if span.name == "vulnfixloop-run")
+        self.assertEqual(root.context.trace_id, int(sdk.create_trace_id(seed="demo-run"), 16))
+        self.assertEqual(root.attributes["langfuse.observation.type"], "agent")
+        self.assertEqual(root.attributes["session.id"], "case-1")
+        self.assertEqual(json.loads(root.attributes["langfuse.observation.output"])["status"], state["status"])
+        self.assertGreater(len(spans), 2)
+        for span in spans:
+            self.assertEqual(span.context.trace_id, root.context.trace_id)
+            if span.name.startswith("stage."):
+                self.assertEqual(span.parent.span_id, root.context.span_id)
+                self.assertEqual(span.attributes["langfuse.observation.type"], "chain")
+        self.assertEqual(len([span for span in spans if span.name == "stage.diagnose"]), 2)
+
+        exporter.clear()
+        client = OpenAICompatibleClient(
+            LLMConfig("https://example.invalid/v1", "sk-do-not-export", "requested-model"),
+            tracer=tracer,
+            post_fn=Mock(side_effect=[
+                {
+                    "model": "resolved-model",
+                    "choices": [{"message": {"content": "sensitive-reply"}}],
+                    "usage": {"prompt_tokens": 4, "completion_tokens": 9},
+                },
+                ValueError("sensitive-error"),
+            ]),
+        )
+        messages = [{"role": "user", "content": "sensitive-prompt"}]
+        with tracer.span("parent", as_type="agent"):
+            client.chat(messages, name="successful-generation")
+            with self.assertRaisesRegex(ValueError, "sensitive-error"):
+                client.chat(messages, name="failed-generation")
         tracer.flush()
 
-        names = [item[0] for item in calls]
+        spans = {span.name: span for span in exporter.get_finished_spans()}
+        parent = spans["parent"]
+        generation = spans["successful-generation"]
+        failure = spans["failed-generation"]
+        for span in (generation, failure):
+            self.assertEqual(span.parent.span_id, parent.context.span_id)
+            self.assertEqual(span.attributes["langfuse.observation.type"], "generation")
+            self.assertGreater(span.end_time, span.start_time)
+            payload = span.to_json()
+            for marker in ("sensitive-prompt", "sensitive-reply", "sensitive-error", "sk-do-not-export"):
+                self.assertNotIn(marker, payload)
+        self.assertEqual(generation.attributes["langfuse.observation.model.name"], "resolved-model")
         self.assertEqual(
-            names,
-            ["client.trace", "trace.span", "span.end", "trace.generation", "client.flush"],
+            json.loads(generation.attributes["langfuse.observation.usage_details"]),
+            {"input": 4, "output": 9, "total": 13},
         )
+        self.assertEqual(failure.attributes["langfuse.observation.level"], "ERROR")
+        self.assertEqual(failure.attributes["langfuse.observation.status_message"], "ValueError")
+        self.assertNotIn("langfuse.observation.usage_details", failure.attributes)
+
+    def test_langfuse_failure_does_not_change_application_result(self):
+        sdk = Mock()
+        sdk.start_as_current_observation.side_effect = RuntimeError("SDK unavailable")
+        sdk.flush.side_effect = RuntimeError("SDK unavailable")
+        tracer = LangfuseTracer(sdk, Mock())
+        self.assertEqual(run_demo("success", tracer=tracer)["status"], "passed")
+        sdk.flush.assert_called_once_with()
 
 
 if __name__ == "__main__":

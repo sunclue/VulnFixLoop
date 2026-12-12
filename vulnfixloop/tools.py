@@ -112,7 +112,8 @@ def list_files(
         raise ValueError("max_entries 必须大于零")
     active_tracer = tracer or NoopTracer()
     with active_tracer.span(
-        "tool.list_files", {"subdir": subdir, "max_entries": max_entries}
+        "tool.list_files", {"has_subdir": bool(subdir), "max_entries": max_entries},
+        as_type="retriever",
     ) as span:
         root = repo_root.resolve()
         start_dir = root if not subdir else _resolve_repo_path(root, subdir)[0]
@@ -161,7 +162,8 @@ def search_code(
     active_tracer = tracer or NoopTracer()
     with active_tracer.span(
         "tool.search_code",
-        {"pattern": pattern, "path_glob": path_glob, "max_hits": max_hits},
+        {"has_path_glob": bool(path_glob), "max_hits": max_hits},
+        as_type="retriever",
     ) as span:
         root = repo_root.resolve()
         all_files = list_files(root, max_entries=10_000).files
@@ -204,7 +206,8 @@ def read_file(
     active_tracer = tracer or NoopTracer()
     with active_tracer.span(
         "tool.read_file",
-        {"path": rel_path, "start_line": start_line, "end_line": end_line},
+        {"start_line": start_line, "end_line": end_line},
+        as_type="retriever",
     ) as span:
         target, rel = _resolve_repo_path(repo_root, rel_path)
         if not target.is_file():
@@ -230,7 +233,7 @@ def read_file(
             truncated=truncated,
         )
         span.set_output(
-            {"path": rel, "lines": len(selected), "total_lines": total, "truncated": truncated}
+            {"lines": len(selected), "total_lines": total, "truncated": truncated}
         )
         return result
 
@@ -324,11 +327,13 @@ def check_patch(
     """对候选 unified diff 执行格式、路径安全、保护目录拦截与 git apply --check 预检。"""
     active_tracer = tracer or NoopTracer()
     normalized = diff.replace("\r\n", "\n")
-    with active_tracer.span("tool.check_patch", {"bytes": len(normalized)}) as span:
+    with active_tracer.span(
+        "tool.check_patch", {"diff_chars": len(normalized)}, as_type="tool"
+    ) as span:
         errors: list[str] = []
         if not normalized.strip():
             result = PatchCheckResult(ok=False, files=(), errors=("补丁内容为空",))
-            span.set_output({"ok": False, "errors": result.errors})
+            span.set_output({"ok": False, "error_count": len(result.errors)})
             return result
 
         if "@@ " not in normalized or "--- " not in normalized or "+++ " not in normalized:
@@ -362,5 +367,7 @@ def check_patch(
                 errors.append(f"无法执行 git apply --check: {exc}")
 
         result = PatchCheckResult(ok=not errors, files=files, errors=tuple(errors))
-        span.set_output({"ok": result.ok, "files": result.files, "errors": result.errors})
+        span.set_output(
+            {"ok": result.ok, "file_count": len(result.files), "error_count": len(result.errors)}
+        )
         return result

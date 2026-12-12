@@ -164,7 +164,7 @@ class LLMPatcherTest(unittest.TestCase):
 
             event_types = [(e["type"], e["name"]) for e in tracer.events]
             self.assertIn(("span", "patcher.propose"), event_types)
-            self.assertIn(("generation", "patcher.rc1.try1"), event_types)
+            self.assertIn(("generation", "patcher.generate"), event_types)
             self.assertIn(("span", "tool.check_patch"), event_types)
 
             # 原始仓库必须零改动
