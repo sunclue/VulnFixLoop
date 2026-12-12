@@ -6,3 +6,5 @@ runs/
 .env.*
 !.env.example
 *.log
+data/
+logs/

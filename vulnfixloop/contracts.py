@@ -64,6 +64,19 @@ class Usage:
         )
 
 
+class CandidateGenerationError(RuntimeError):
+    """补丁生成在本地重试/预算内无法产出可用候选。
+
+    异常携带已经消耗的 Usage，编排器据此记账并结束本轮运行，
+    而不是让整个轨迹因未捕获异常丢失。
+    """
+
+    def __init__(self, message: str, *, errors: tuple[str, ...] = (), usage: Usage = Usage()):
+        super().__init__(message)
+        self.errors = errors
+        self.usage = usage
+
+
 @dataclass(frozen=True)
 class CaseInput:
     case_id: str

@@ -46,3 +46,5 @@ Linux 或 macOS 上使用 `.venv/bin/python`。默认场景 `success`。输出�
 | Verification & Eval（丁） | [verification.py](vulnfixloop/verification.py) | [docs/specs/verification.md](docs/specs/verification.md) · [docs/specs/oracle-eval.md](docs/specs/oracle-eval.md) | 独立规则裁判（含 `repro` 失败分流）、可选语义 Reviewer 与离线变体/回归评测 |
 
 完整 SEC-Bench 结构与端到端模块走查见 [docs/secbench-walkthrough.md](docs/secbench-walkthrough.md)。编排入口 `build_graph()` 接收各模块函数，联调时可逐个替换；真实仓库补丁生成可直接实例化 `LLMPatcher(OpenAICompatibleClient(LLMConfig.from_env()), tracer=tracer)` 注入 `build_graph()`。
+
+甲的真实 Docker 执行层、E 盘布局、离线测试与 G0 命令见 [Harness 交接说明](docs/harness-handoff.md)。真实 G0 是否通过以实际镜像执行结果为准。

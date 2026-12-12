@@ -6,6 +6,7 @@ from langgraph.graph import END, START, StateGraph
 
 from .contracts import (
     Budget,
+    CandidateGenerationError,
     CaseInput,
     ExecutionRecord,
     PatchCandidate,
@@ -28,6 +29,7 @@ class RunState(TypedDict):
     verify: VerifyReport
     status: RunStatus
     trajectory: tuple[dict, ...]
+    patch_failed: bool
 
 
 def _remaining_budget(budget: Budget, usage: Usage, attempts_used: int) -> Budget:
@@ -151,7 +153,25 @@ def build_graph(
             "stage.patch",
             {"attempt": attempt, "root_cause_version": report.version},
         ) as span:
-            candidate = propose_patch(case, report, feedback, remaining)
+            try:
+                candidate = propose_patch(case, report, feedback, remaining)
+            except CandidateGenerationError as exc:
+                # 生成器已用尽局部修复手段：记账并以预算耗尽收尾，保留轨迹。
+                span.set_output({"ok": False, "errors": list(exc.errors)})
+                event = {
+                    "stage": "patch",
+                    "attempt": attempt,
+                    "root_cause_version": report.version,
+                    "status": "error",
+                    "errors": list(exc.errors),
+                    "tool_calls": exc.usage.tool_calls,
+                    "duration_ms": exc.usage.duration_ms,
+                }
+                return {
+                    "usage": state["usage"].add(exc.usage),
+                    "patch_failed": True,
+                    "trajectory": (*state["trajectory"], event),
+                }
             span.set_output({"patch_id": candidate.patch_id})
         if (candidate.case_id, candidate.base_commit, candidate.root_cause_version) != (
             case.case_id,
@@ -172,9 +192,13 @@ def build_graph(
         }
         return {
             "candidate": candidate,
+            "patch_failed": False,
             "usage": new_usage,
             "trajectory": (*state["trajectory"], event),
         }
+
+    def after_patch(state: RunState):
+        return "finish" if state.get("patch_failed") else "verify"
 
     def verify(state: RunState):
         candidate = state["candidate"]
@@ -273,7 +297,7 @@ def build_graph(
     graph.add_edge(START, "prepare")
     graph.add_conditional_edges("prepare", after_prepare, ["diagnose", "finish"])
     graph.add_conditional_edges("diagnose", after_diagnose, ["patch", "finish"])
-    graph.add_edge("patch", "verify")
+    graph.add_conditional_edges("patch", after_patch, ["verify", "finish"])
     graph.add_conditional_edges("verify", after_verify, ["patch", "diagnose", "finish"])
     graph.add_edge("finish", END)
     return graph.compile()

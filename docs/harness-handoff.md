@@ -1,0 +1,82 @@
+# 甲：Harness 本地实现与 G0 交接
+
+本分支基于 `04532e6`，按 `docs/specs/harness.md` 实现执行层初版。公共契约和乙、丙、丁的模块保持现有接口。`MockHarness` 仍可用于无 Docker 联调。
+
+## 本地布局
+
+- 仓库：`D:\SE\VulnFixLoop`，分支 `codex/harness-a`。
+- 大文件目录：`E:\VulnFixLoop\data\public`、`data\private`、`logs`。
+- Windows 离线测试环境：`E:\VulnFixLoop\.venv-win`，pip 缓存也在 E 盘。
+- 对应 WSL 路径：`/mnt/e/VulnFixLoop/...`。Windows 虚拟环境不能直接在 WSL 使用；Linux 端另建虚拟环境。
+- 本机现已安装 WSL Ubuntu 22.04 内的 Docker Engine 29.10.2。Docker 与 containerd 分别写入 `/var/lib/vulnfixloop/docker`、`/var/lib/vulnfixloop/containerd`；它们共同位于 E 盘的 `docker-data.ext4`（256 GiB 逻辑容量、NTFS 稀疏文件）内，启动服务依赖该挂载。
+- Linux Python 3.13.15 位于 `/var/lib/vulnfixloop/venv`；对应解释器、uv 缓存也在该 E 盘文件中。Windows 侧使用 `wsl -d Ubuntu-22.04 -u root -- docker version` 检查 Docker。
+
+## 已实现
+
+- `DockerHarness.load_case / check_candidate` 可直接按现有 `build_graph` 的依赖注入接口使用。
+- `EnvResult`、`setup`、`apply_patch`、`build_project`、`run_input` 提供底层执行接口。每次候选创建独立容器，开发期拒绝变体和自定义私有输入；不挂载任何宿主机目录。
+- 完整输出流式写入磁盘，摘要不超过 2 KB，扫描完整日志检测 ASan/MSan/UBSan。应用和构建失败短路，宿主机 exec 超时会停止容器；正常和失败路径都执行容器清理，清理失败明确上报。
+- `prepare_case` 从已下载的 HF 单行 JSON、已导出的漏洞版源码准备双视图。剔除 `.git`，私有保存 gold 与原始元数据；公开 JSON 只使用白名单字段，并脱敏描述中的 CVE 和 URL。
+- `build_gold_image('vulnfixloop/case-001:gold')` 仅在参考补丁应用、构建、原 PoC 验证通过后提交复用镜像。返回执行记录，不给出 `resolved` 业务判定。
+- `python -m vulnfixloop.harness_g0` 依次运行 gold 和空补丁，写出真实执行记录；无 Docker 时失败，不伪造 G0 通过。
+
+## 配置与接入
+
+离线准备需要先完成镜像勘察，拿到正确的 `work_dir`、原 PoC 路径及公开 R0 命令。准备函数不会自动声称基线已经复现；未测量时 `baseline_reproduced=None`。
+
+```python
+from pathlib import Path
+from vulnfixloop.prepare_case import prepare_case
+from vulnfixloop.harness import DockerHarness
+
+# row 是 SEC-Bench 的一条原始元数据，只有离线准备侧持有。
+public_case = prepare_case(
+    row, 'case-001', Path('/mnt/e/VulnFixLoop/staging/repo'),
+    Path('/mnt/e/VulnFixLoop/data'),
+    poc_path_in_image='/testcase/poc',  # 按实际镜像替换
+    baseline_reproduced=None,
+    functional_checks={'smoke-help': 'actual_binary --help'},  # 勘察后配置真实命令
+)
+harness = DockerHarness(
+    public_case,
+    Path('/mnt/e/VulnFixLoop/data/private/case-001/meta.json'),
+    Path('/mnt/e/VulnFixLoop/logs'), run_id='pilot-001',
+)
+# 注入 build_graph(harness.load_case, ..., harness.check_candidate, ...)。
+```
+
+公开检查只通过现有 `CaseInput` 交给 Agent。私有元数据和 G0 日志保留在评测侧。`functional_checks` 是受信任评测配置，命令仅在容器内执行；未配置时返回 `missing_observation`，不假装功能测试通过。
+
+## 运行检查
+
+Windows 离线测试：
+
+本次 Windows Python 3.12.10 与 Linux Python 3.13.15 环境分别通过全部 **47 项测试**；`git diff --check` 通过。Docker hello-world 已运行成功。单测不替代真实 SEC-Bench/G0 结果。
+
+```powershell
+& E:\VulnFixLoop\.venv-win\Scripts\python.exe -m unittest discover -s tests -v
+```
+
+Docker 就绪并准备真实案例后，在 WSL/Linux 执行：
+
+```bash
+python -m vulnfixloop.harness_g0 \
+  --public-case /mnt/e/VulnFixLoop/data/public/case-001/case.json \
+  --private-meta /mnt/e/VulnFixLoop/data/private/case-001/meta.json \
+  --logs-root /mnt/e/VulnFixLoop/data/private/g0-logs \
+  --run-id first-g0
+```
+
+G0 的 gold 必须 `apply/build/repro` 全部通过，空补丁必须应用、构建成功且原 PoC 触发 sanitizer。若失败，检查对应的完整日志后排查，不计为通过。
+
+## 尚未验收的工作
+
+真实 SEC-Bench 镜像正在拉取；PoC 路径勘察、G0、R0、错误透传、构建资源测量和清理以实际 `acceptance-logs/*/report.json` 为准。
+
+新增 `secbench_data` 从 HF 下载固定 revision 的官方 JSONL，`secbench_sample` 生成固定种子的 50 条候选池（5 项目各 10 条，计划 30 条评测、20 条备用），`secbench_pilot` 负责真实勘察、核实 HEAD、导出 Git 快照、G0 与错误透传验收，`harness_report` 汇总真实记录。候选只有逐案验收后才可进入最终冻结集，当前清单仍明确 `evaluation_frozen=false`。
+
+三条试跑入口：`wsl -d Ubuntu-22.04 -u root -- bash /mnt/d/SE/VulnFixLoop/scripts/run-harness-acceptance-wsl.sh`。详细日志在 `E:\VulnFixLoop\data\private\acceptance-logs`；运行期间不要重复启动该脚本。
+
+资源采样由 `collect_resources=True` 开启，保存 `memory.peak / memory.events` 及 `docker inspect --size`；内存是新候选容器截至该阶段的累计峰值。底层最终输入替换接口的冒烟使用原 PoC，明确不计为 held-out 变体或 R1 差分实验。
+
+编译超时默认 1200 秒，但公共案例预算默认 600000 毫秒，两者需要按真实 G0 耗时与组内口径校准；本分支未擅自修改公共预算。

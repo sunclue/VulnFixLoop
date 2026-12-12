@@ -7,7 +7,7 @@ from .contracts import SCHEMA_VERSION
 from .graph import RunState
 
 
-def save_run(state: RunState, output: Path, scenario: str) -> Path:
+def save_run(state: RunState, output: Path, scenario: str, *, mode: str = "mock") -> Path:
     run_id = uuid4().hex
     run_dir = output / run_id
     run_dir.mkdir(parents=True)
@@ -15,7 +15,7 @@ def save_run(state: RunState, output: Path, scenario: str) -> Path:
         "schema_version": SCHEMA_VERSION,
         "run_id": run_id,
         "case_id": state["case"].case_id,
-        "mode": "mock",
+        "mode": mode,
     }
 
     def write_json(path: Path, fields: dict):
@@ -65,6 +65,7 @@ def save_run(state: RunState, output: Path, scenario: str) -> Path:
         run_dir / "summary.json",
         {
             "scenario": scenario,
+            "mode": mode,
             "status": state["status"],
             "attempts": len(state["rounds"]),
             "budget": asdict(state["budget"]),

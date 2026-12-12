@@ -5,7 +5,17 @@ from tempfile import TemporaryDirectory
 
 from vulnfixloop.__main__ import run_demo
 from vulnfixloop.artifacts import save_run
-from vulnfixloop.contracts import EvidenceRef, ExecutionRecord, PatchCandidate, RootCauseReport
+from vulnfixloop.contracts import (
+    Budget,
+    CandidateGenerationError,
+    CaseInput,
+    EvidenceRef,
+    ExecutionRecord,
+    PatchCandidate,
+    RootCauseReport,
+    Usage,
+)
+from vulnfixloop.graph import build_graph
 from vulnfixloop.observability import MemoryTracer
 from vulnfixloop.verification import verify_candidate
 
@@ -78,6 +88,45 @@ class FlowTest(unittest.TestCase):
             [event["stage"] for event in state["trajectory"]],
             ["prepare", "finish"],
         )
+
+    def test_patch_generation_failure_ends_cleanly(self):
+        case = CaseInput("c1", "abc", "desc", "repo", observation_refs=(
+            EvidenceRef("e1", "observation", "log", "repro", "ASAN"),
+        ))
+        root_cause = RootCauseReport("c1", "abc", 1, "ready", "claim", (), ("src/a.c",), ())
+
+        def propose(case, root_cause, feedback, budget):
+            raise CandidateGenerationError(
+                "模型输出持续无效", errors=("bad json",), usage=Usage(tool_calls=2, duration_ms=11)
+            )
+
+        def check_candidate(case, candidate, attempt):
+            raise AssertionError("补丁生成失败后不应进入执行层")
+
+        graph = build_graph(
+            lambda: case,
+            lambda case, feedback, version, budget: root_cause,
+            propose,
+            check_candidate,
+            verify_candidate,
+        )
+        state = graph.invoke({"budget": Budget(max_attempts=2, max_tool_calls=8)})
+        self.assertEqual(state["status"], "budget_exhausted")
+        self.assertEqual(state["rounds"], ())
+        self.assertTrue(state["patch_failed"])
+        self.assertEqual([event["stage"] for event in state["trajectory"]],
+                         ["prepare", "diagnose", "patch", "finish"])
+        self.assertEqual(state["trajectory"][2]["errors"], ["bad json"])
+        self.assertEqual(state["usage"].tool_calls, 2)
+        self.assertEqual(state["usage"].duration_ms, 11)
+
+    def test_archive_records_real_mode(self):
+        state = run_demo("success", max_attempts=3)
+        with TemporaryDirectory() as folder:
+            run_dir = save_run(state, Path(folder), "real", mode="real")
+            summary = json.loads((run_dir / "summary.json").read_text(encoding="utf-8"))
+            self.assertEqual(summary["mode"], "real")
+            self.assertEqual(summary["scenario"], "real")
 
     def test_patch_id_normalizes_line_endings(self):
         lf = PatchCandidate("c1", "abc", 1, "--- a/f\n+++ b/f\n-x\n+y\n")

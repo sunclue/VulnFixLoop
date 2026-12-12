@@ -7,7 +7,15 @@ from pathlib import Path
 import re
 from typing import Any
 
-from .contracts import Budget, CaseInput, PatchCandidate, RootCauseReport, Usage, VerifyReport
+from .contracts import (
+    Budget,
+    CandidateGenerationError,
+    CaseInput,
+    PatchCandidate,
+    RootCauseReport,
+    Usage,
+    VerifyReport,
+)
 from .llm import OpenAICompatibleClient
 from .observability import NoopTracer, Tracer
 from .tools import EditBlock, apply_edit_blocks_to_diff, check_patch, read_file, search_code
@@ -46,13 +54,8 @@ PATCHER_SYSTEM_PROMPT = """你是一个安全漏洞补丁生成器（Patcher）�
 """
 
 
-class PatchGenerationError(RuntimeError):
+class PatchGenerationError(CandidateGenerationError):
     """Patcher 在局部重试或预算限制内无法生成合法且不重复的候选补丁。"""
-
-    def __init__(self, message: str, *, errors: tuple[str, ...], usage: Usage):
-        super().__init__(message)
-        self.errors = errors
-        self.usage = usage
 
 
 @dataclass(frozen=True)
