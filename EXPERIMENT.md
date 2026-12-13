@@ -12,13 +12,13 @@
 
 ## 1. 选定的 8 个 SEC-Bench 实例与 4 人分工
 
-筛选标准：覆盖 **8 个不同开源 C/C++ 项目**、**ASan + MSan 两类 Sanitizer**、**多种漏洞类型**（SIGSEGV/状态混淆、堆越界、UAF、栈溢出/无限递归、未初始化读）、**文本与二进制两类输入**，编译时间控制在分钟级以内，且包含 4 个在 AgenticRepair 论文基线（`baseline-gpt-5.2`）中失败的较难样本以拉开区分度。
+筛选标准：覆盖 **8 个全新未参与开发调优的开源 C/C++ 项目**、**ASan + MSan 两类 Sanitizer**、**多种漏洞类型**（堆越界写、堆越界读、UAF、栈溢出/无限递归、未初始化读）、**文本与二进制两类输入**，编译时间控制在分钟级以内，且包含 4 个在 AgenticRepair 论文基线（`baseline-gpt-5.2`）中失败的较难样本以拉开区分度。
 
-### 1.1 主测实例清单（每人 2 例）
+### 1.1 主测实例清单（每人 2 例，均为未参与开发调优的独立项目）
 
 | 组员 | 内部 `case_id` | SEC-Bench `instance_id` | Docker 镜像（`:patch`） | 项目 / 语言 | 漏洞类型 / Sanitizer | 输入形态 | 筛选理由与回归测试重点 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| **组员 A** | `case-njs-01` | `njs.cve-2022-32414` | `hwiwonlee/secb.eval.x86_64.njs.cve-2022-32414:patch` | njs (C) | SIGSEGV / 状态混淆 (ASan) | 文本 (`.js`) | **组内样板**：公开视图、Oracle 与 `vfl-b3-reg` 已完成（`passed` / `resolved_clean=100%`）；验证 `async/await` + `for-in` 正常枚举 |
+| **组员 A** | `case-libarchive-01` | `libarchive.cve-2020-21674` | `hwiwonlee/secb.eval.x86_64.libarchive.cve-2020-21674:patch` | libarchive (C) | Heap-Buffer-Overflow Write (ASan) | 归档/字符串 | 知名归档库，宽字符转 UTF-8（`archive_string_append_from_wcs`）缓冲区越界写；正常归档读写与多字节文件名极易测回归 |
 | **组员 A** | `case-mruby-01` | `mruby.cve-2022-0631` | `hwiwonlee/secb.eval.x86_64.mruby.cve-2022-0631:patch` | mruby (C) | Heap-Buffer-Overflow Read (ASan) | 文本 (`.rb`) | `baseline-gpt-5.2` 失败；`mrb_f_send` 正常动态方法派发与参数传递易构造回归断言 |
 | **组员 B** | `case-jq-01` | `jq.cve-2023-50246` | `hwiwonlee/secb.eval.x86_64.jq.cve-2023-50246:patch` | jq (C) | Heap-Buffer-Overflow (ASan) | 文本 (`.json`) | `baseline-gpt-5.2` 失败；`decNumber` 数值转字符串极易被粗糙补丁打坏正常数值输出 |
 | **组员 B** | `case-yara-01` | `yara.cve-2016-10211` | `hwiwonlee/secb.eval.x86_64.yara.cve-2016-10211:patch` | yara (C) | Heap-Use-After-Free (ASan) | 文本 (`.yar`) | `baseline-gpt-5.2` 失败；规则解析器中循环变量查找与正常规则匹配行为清晰 |
@@ -27,6 +27,8 @@
 | **组员 D** | `case-libplist-01` | `libplist.cve-2017-5545` | `hwiwonlee/secb.eval.x86_64.libplist.cve-2017-5545:patch` | libplist (C) | Heap-Buffer-Overflow Read (ASan) | 结构化 (`.plist`) | `baseline-gpt-5.2` 失败；编译极快，XML/Binary plist 互转功能明确 |
 | **组员 D** | `case-qpdf-01` | `qpdf.cve-2021-36978` | `hwiwonlee/secb.eval.x86_64.qpdf.cve-2021-36978:patch` | qpdf (C++) | Heap-Use-After-Free (ASan) | 二进制 (`.pdf`) | C++ + 二进制文档代表；`Pl_ASCII85Decoder` 流解码与常规 PDF 检查易做 R0/R1 差分 |
 
+> **防过拟合隔离说明**：开发调优阶段已使用过的 `case-njs-01`（`njs.cve-2022-32414`）**仅作为配置与 `regression.json` 格式样板，不计入正式 8 实例对照评测集**。上述 8 个实例覆盖 8 个全新开源仓库，确保评测完全 held-out、无开发集泄漏。
+
 ### 1.2 备选替补池（按顺序启用）
 
 若上述任意主测实例在 **Step 1（G0 门禁）** 不通过，或在 **Step 2（`prepare-oracles`）** 出现无法生成 ≥ 3 条有效变体（`variant_na=true`）或镜像不可用，请在群内同步后按顺序启用以下替补：
@@ -34,9 +36,9 @@
 | 替补序号 | 建议 `case_id` | SEC-Bench `instance_id` | 项目 / 语言 | 漏洞类型 / Sanitizer |
 | --- | --- | --- | --- | --- |
 | 替补 1 | `case-faad2-01` | `faad2.cve-2018-20194` | faad2 (C) | Stack-Buffer-Overflow Write (ASan) |
-| 替补 2 | `case-libarchive-01` | `libarchive.cve-2020-21674` | libarchive (C) | Heap-Buffer-Overflow Write (ASan) |
-| 替补 3 | `case-openjpeg-01` | `openjpeg.cve-2016-10507` | openjpeg (C) | Heap-Buffer-Overflow Read (ASan) |
-| 替补 4 | `case-liblouis-01` | `liblouis.cve-2023-26768` | liblouis (C) | Global-Buffer-Overflow Write (ASan) |
+| 替补 2 | `case-openjpeg-01` | `openjpeg.cve-2016-10507` | openjpeg (C) | Heap-Buffer-Overflow Read (ASan) |
+| 替补 3 | `case-liblouis-01` | `liblouis.cve-2023-26768` | liblouis (C) | Global-Buffer-Overflow Write (ASan) |
+| 替补 4 | `case-njs-02` | `njs.cve-2022-28049` | njs (C) | NULL-Pointer-Dereference / SEGV (ASan) |
 
 ---
 
@@ -183,7 +185,7 @@ enable_history_miner = true
 [dataset]
 name = "SEC-bench/SEC-bench"
 split = "eval"
-instance_ids = ["njs.cve-2022-32414"]  # 每次替换为当前要跑的 instance_id
+instance_ids = ["jq.cve-2023-50246"]  # 每次替换为当前要跑的 instance_id
 
 [output]
 # 必须是绝对路径（Docker 卷挂载不接受相对路径）
@@ -326,7 +328,7 @@ PY
 
 ### Step 4：运行三组对照实验（需按 §2.2 群内排班错峰启动）
 
-> 以下以 `case-njs-01` 的参数为例展示命令结构；运行其他案例时，将 `--dev-smoke-cmd` 和 `--regression-adapter` 替换为你在 Step 3 为该案例登记的参数。
+> 以下以样板案例的参数格式为例展示命令结构；运行正式 8 个实例时，请将 `--dev-smoke-cmd` 和 `--regression-adapter` 替换为你在 Step 3 为当前实例登记的参数。
 
 #### 组 1：`vfl-b3-reg`（VulnFixLoop 完整 B3 + Regression Test Agent）
 
@@ -336,12 +338,10 @@ PY
   --private-dir "data/private/$CASE_ID" \
   --profile b3 \
   --max-loops 30 \
-  --dev-smoke-cmd 'version=./build/njs -v' \
-  --regression-adapter 'for-in-str=./build/njs -c "var out=[]; for (var k in process.argv[2]) out.push(k); console.log(out.join(\",\"))" --' \
+  --dev-smoke-cmd 'version=<你的冒烟命令>' \
+  --regression-adapter '<adapter_id>=<你的公开正常功能适配器命令>' \
   --output "runs/raw/vfl-b3-reg/$CASE_ID"
 ```
-
-*(注：`case-njs-01` 的 `vfl-b3-reg` 已由组员 A 实测完成，产物位于 `runs/live-njs-passed-01/320135ed84d847a492a8a746a4c3757b`，直接复用。)*
 
 #### 组 2：`vfl-b3-noreg`（VulnFixLoop 消融：去掉 Regression Test Agent）
 
@@ -353,7 +353,7 @@ PY
   --private-dir "data/private/$CASE_ID" \
   --profile b3 \
   --max-loops 30 \
-  --dev-smoke-cmd 'version=./build/njs -v' \
+  --dev-smoke-cmd 'version=<与组 1 相同的冒烟命令>' \
   --output "runs/raw/vfl-b3-noreg/$CASE_ID"
 ```
 
