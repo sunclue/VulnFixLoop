@@ -103,8 +103,8 @@ def summarize(rows: list[dict]) -> dict:
 
 def render_markdown(rows: list[dict], stats: dict, title: str = "Agent 自动修复实验结果") -> str:
     lines = [f"# {title}", "",
-             "本表由 `python -m vulnfixloop.experiment_report` 从 `runs/*/summary.json` 离线复算，"
-             "每个案例的同一配置只取最近一次运行。", "",
+             "本表由 `python -m vulnfixloop.experiment_report` 从 `runs/experiment-log.jsonl`（每个真实运行追加一行；"
+             "缺失时回退到 `runs/*/summary.json`）离线复算，每个案例的同一配置只取最近一次运行。", "",
              "| 案例 | 根因来源 | 状态 | 修复成功(含R0) | PoC 阻断 | 轮次 | 失败分类 | 模型 | subAgent | tokens(入/出) | 耗时 s |",
              "|---|---|---|---|---:|---:|---|---|---|---|---:|"]
     for row in sorted(rows, key=lambda item: item.get("case_id", "")):

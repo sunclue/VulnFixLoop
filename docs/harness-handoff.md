@@ -105,6 +105,28 @@ bash /mnt/d/SE/VulnFixLoop/scripts/run-agent-experiments-wsl.sh oracle   # 只�
 
 脚本会先检查数据目录、Docker、三个官方镜像与离线单测，再串行运行各案例，最后自动刷新 `runs/experiment-summary.md` 与 `docs/acceptance-report.md`。
 
+实验也可以脱离移动硬盘运行在 D 盘数据副本上（推荐，避免 USB 盘再次掉线打断长实验）：
+
+```bash
+# 1) 备份（E 盘挂载后立即执行一次）
+bash /mnt/d/SE/VulnFixLoop/scripts/backup-data-disk-wsl.sh
+
+# 2) 用 D 盘副本作为数据根，日志/运行工件也写 D 盘
+VFL_DATA_ROOT=/mnt/d/VulnFixLoopData/data-primary \
+VFL_LOGS_ROOT=/mnt/d/VulnFixLoopData/experiment-logs \
+VFL_RUNS_ROOT=/mnt/d/VulnFixLoopData/runs-b3 \
+VFL_ORACLE_ROOT=/mnt/d/VulnFixLoopData/data-primary/private/oracle-root-causes \
+bash /mnt/d/SE/VulnFixLoop/scripts/run-agent-experiments-wsl.sh b3
+```
+
+若案例数据丢失，可从官方镜像离线重建公开/私有目录（快照、基线 sanitizer 观测、gold），不依赖原数据盘：
+
+```bash
+PYTHONPATH=. /var/lib/vulnfixloop/venv/bin/python scripts/rebuild-case-data.py
+```
+
+重建参数（私有元数据、gold 补丁）放在 `D:\VulnFixLoopData\recovery-specs`，脚本通过 `--specs/--data-root/--work-root` 指定；重建后同样要跑 G0/验收再用于实验。
+
 资源采样由 `collect_resources=True` 开启，保存 `memory.peak / memory.events` 及 `docker inspect --size`；内存是新候选容器截至该阶段的累计峰值。底层最终输入替换接口的冒烟使用原 PoC，明确不计为 held-out 变体或 R1 差分实验。
 
 编译超时默认 1200 秒，但公共案例预算默认 600000 毫秒，两者需要按真实 G0 耗时与组内口径校准；本分支未擅自修改公共预算。
