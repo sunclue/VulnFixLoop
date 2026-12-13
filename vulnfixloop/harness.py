@@ -762,6 +762,7 @@ class SecBenchDockerHarness:
         build_timeout_s: int = 900,
         repro_timeout_s: int = 10,
         apply_timeout_s: int = 60,
+        commit_timeout_s: int = 900,
         docker_bin: str = "docker",
         strict_repro: bool = True,
         disable_aslr: bool = True,
@@ -781,6 +782,7 @@ class SecBenchDockerHarness:
         self.build_timeout_s = build_timeout_s
         self.repro_timeout_s = repro_timeout_s
         self.apply_timeout_s = apply_timeout_s
+        self.commit_timeout_s = commit_timeout_s
         self.docker_bin = docker_bin
         self.strict_repro = strict_repro
         self.disable_aslr = disable_aslr
@@ -1306,7 +1308,7 @@ class SecBenchDockerHarness:
     def commit_image(self, env: EnvResult, target_tag: str) -> CommandResult:
         """将已构建完成的容器提交为可复用镜像（如 :gold）。"""
         cmd = [self.docker_bin, "commit", env.container_id, target_tag]
-        return self._command_runner(cmd, 120.0)
+        return self._command_runner(cmd, float(self.commit_timeout_s))
 
     def cleanup(self, env: EnvResult) -> CommandResult:
         cmd = [self.docker_bin, "rm", "-f", env.container_id]
