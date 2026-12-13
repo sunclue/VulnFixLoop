@@ -433,6 +433,59 @@ class SecBenchDockerHarnessTest(unittest.TestCase):
             empty_verify = verify_candidate(empty_cand, empty_records, "development")
             self.assertEqual(empty_verify.security_verdict, "repro")
 
+    def test_repro_accepts_expected_nonzero_exit_code(self):
+        """修复后仍以非零码正常退出（jq/yara）时，按 meta.exit_code 判 blocked。"""
+        with TemporaryDirectory() as tmp:
+            pub_dir, priv_dir, log_root = self._prepare_fixture(Path(tmp))
+            meta_path = priv_dir / "meta.json"
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            meta["exit_code"] = 5
+            meta_path.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+
+            runner = FakeDockerRunner(
+                container_id="cid-expected",
+                repro_results=[
+                    CommandResult(5, "jq: parse error: Invalid numeric literal\n", "", 30)
+                ],
+            )
+            harness = SecBenchDockerHarness(
+                public_dir=pub_dir,
+                private_dir=priv_dir,
+                log_root=log_root,
+                run_id="g0-expected",
+                command_runner=runner,
+            )
+            case = harness.load_case()
+            gold_diff = (priv_dir / "gold.diff").read_text(encoding="utf-8")
+            cand = PatchCandidate(case.case_id, case.base_commit, 1, gold_diff)
+            records = harness.check_candidate(case, cand, attempt=1)
+
+            self.assertEqual([r.stage for r in records], ["apply", "build", "repro"])
+            repro = records[-1]
+            self.assertEqual(repro.status, "ok")
+            self.assertEqual(repro.reason_code, "none")
+            self.assertEqual(repro.returncode, 5)
+            verify = verify_candidate(cand, records, "development")
+            self.assertEqual(verify.security_verdict, "blocked")
+
+            # 元数据未声明该非零码时，仍按失败处理
+            meta["exit_code"] = 0
+            meta_path.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+            strict_runner = FakeDockerRunner(
+                container_id="cid-unexpected",
+                repro_results=[CommandResult(5, "boom\n", "", 30)],
+            )
+            strict_harness = SecBenchDockerHarness(
+                public_dir=pub_dir,
+                private_dir=priv_dir,
+                log_root=log_root,
+                run_id="g0-unexpected",
+                command_runner=strict_runner,
+            )
+            strict_records = strict_harness.check_candidate(case, cand, attempt=1)
+            self.assertEqual(strict_records[-1].status, "error")
+            self.assertEqual(strict_records[-1].reason_code, "test_failed")
+
     def test_short_circuits_and_error_propagation(self):
         with TemporaryDirectory() as tmp:
             pub_dir, priv_dir, log_root = self._prepare_fixture(Path(tmp))

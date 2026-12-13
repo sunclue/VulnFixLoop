@@ -87,7 +87,7 @@ Linux 或 macOS 上使用 `.venv/bin/python`。默认场景 `success`。输出�
 
 ### 配置在线 R0 功能检查
 
-真实案例先准备公开和私有视图，移除公开源码快照中的 `.git`，确认 `verify_public_view_isolation(public_dir)` 返回 `[]`。再单独执行 G0 准入，确认空补丁复现、参考补丁阻断。`run_case()` 读取已记录的基线状态，不会自动运行 G0。具体顺序见 [案例准入说明](AGENTS.md#4-wsl2--docker-运行与实测命令)。
+真实案例先准备公开和私有视图，移除公开源码快照中的 `.git`，确认 `verify_public_view_isolation(public_dir)` 返回 `[]`。再单独执行 G0 准入，确认空补丁复现、参考补丁阻断。原始 PoC 的判据是 SEC-Bench 元数据的 `exit_code`：修复后应回到该退出码且不再出现 sanitizer 报告。多数实例该值为 0，jq（5）和 yara（1）的 PoC 本身不是合法输入，修复后仍以正常错误退出。`run_case()` 读取已记录的基线状态，不会自动运行 G0。具体顺序见 [案例准入说明](AGENTS.md#4-wsl2--docker-运行与实测命令)。
 
 默认 `run_case()` 支持同时采用以下两种功能检查。每轮候选只构建一次，原 PoC、冒烟命令和公开功能输入共用该轮的容器。
 

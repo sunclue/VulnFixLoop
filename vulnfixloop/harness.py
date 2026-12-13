@@ -761,6 +761,7 @@ class SecBenchDockerHarness:
         poc_path_in_image: str | None = None,
         build_timeout_s: int = 900,
         repro_timeout_s: int = 10,
+        expected_repro_returncode: int | None = None,
         apply_timeout_s: int = 60,
         docker_bin: str = "docker",
         strict_repro: bool = True,
@@ -780,6 +781,7 @@ class SecBenchDockerHarness:
         self._explicit_poc_path = poc_path_in_image
         self.build_timeout_s = build_timeout_s
         self.repro_timeout_s = repro_timeout_s
+        self._explicit_repro_returncode = expected_repro_returncode
         self.apply_timeout_s = apply_timeout_s
         self.docker_bin = docker_bin
         self.strict_repro = strict_repro
@@ -805,6 +807,20 @@ class SecBenchDockerHarness:
         if not case_path.is_file():
             return {}
         return json.loads(case_path.read_text(encoding="utf-8"))
+
+    def _expected_repro_returncode(self) -> int | None:
+        """修复后 PoC 的期望退出码（SEC-Bench 元数据的 exit_code）。
+
+        多数实例修复后退出码为 0；jq / yara 这类实例的 PoC 本身不是合法输入，
+        修复后仍会以正常错误退出（jq 解析错误 5、yara 1），元数据记录的就是这个值。
+        显式参数优先，其次读私有 meta.json，缺失或非整数时返回 None（沿用 rc==0 判据）。
+        """
+        if self._explicit_repro_returncode is not None:
+            return self._explicit_repro_returncode
+        raw = self._read_private_meta().get("exit_code")
+        if isinstance(raw, bool) or not isinstance(raw, int):
+            return None
+        return raw
 
     def _write_stage_log(self, log_dir: Path, stage: str, check_id: str, content: str) -> str:
         log_dir.mkdir(parents=True, exist_ok=True)
@@ -1214,6 +1230,10 @@ class SecBenchDockerHarness:
             status = "ok"
             reason_code = "none"
             returncode = 0
+        elif stage == "repro" and res.returncode == self._expected_repro_returncode():
+            status = "ok"
+            reason_code = "none"
+            returncode = res.returncode
         else:
             if stage == "functional" or self.strict_repro:
                 status = "error"

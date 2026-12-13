@@ -95,7 +95,7 @@ docker info > /dev/null && echo "Docker OK"
 ### 真实 SEC-Bench 案例准入顺序（先 G0，后 Live）
 
 1. **准备双视图**：拉取 `hwiwonlee/secb.eval.x86_64.<instance_id>:patch`，通过 `prepare_case_views(...)` 生成 `data/public/<case_id>/` 与 `data/private/<case_id>/`，导出容器内 `work_dir` 到 `data/public/<case_id>/repo/` 并删除 `.git`，执行 `verify_public_view_isolation` 确认为空列表。
-2. **G0 门禁（零 LLM 消耗）**：用 `SecBenchDockerHarness` 验证同一案例下——**空补丁判 `repro`（`sanitizer_triggered`）**，**`gold.diff` 判 `blocked`**。G0 不过不要进入 LLM 闭环，也不要扩案例。
+2. **G0 门禁（零 LLM 消耗）**：用 `SecBenchDockerHarness` 验证同一案例下——**空补丁判 `repro`（`sanitizer_triggered`）**，**`gold.diff` 判 `blocked`**。`blocked` 的退出码判据取自私有 `meta.json` 的 `exit_code`（多数为 0），而不是写死 0；修复后仍以正常错误退出的实例（jq=5、yara=1）也据此判为阻断。G0 不过不要进入 LLM 闭环，也不要扩案例。
 3. **配置公开 R0**。默认 `run_case()` 按文件名加载 `data/public/<case_id>/r0/` 下经审核的正常功能样例，拒绝子目录和符号链接。也可用可重复参数 `--dev-smoke-cmd 'ID=命令'` 指定项目已有的公开测试。自行注入 Harness 时，在其构造参数中配置 `dev_smoke_commands` 和 `dev_functional_inputs`。
    - 需要两阶段规划时，在公开案例根目录放入与案例、基线绑定的 `regression.json`，按需重复传入 `--regression-adapter 'ID=程序 固定参数'`。自定义 Harness 通过 `regression_adapters` 注册。参见 [配置样例](README.md#启用回归测试-agent)。
 4. **低成本冒烟 → 完整 B3 闭环**。以下命令假设已准备公开 R0 样例，将 `case-001` 换成实际案例编号。
