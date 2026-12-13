@@ -28,7 +28,16 @@ def execute(argv, log, timeout=60):
 def prepare_image(row, case_id, data_root, logs):
     image = f"hwiwonlee/secb.eval.x86_64.{row['instance_id']}:patch"
     started = time.monotonic()
-    execute(["docker", "pull", image], logs / "pull.log", 3600)
+    # 离线验收机通常已通过受控渠道备好镜像；本地存在时不再访问 Docker Hub，
+    # 避免在无外网/镜像不可达的环境里让整条验收链卡死。
+    inspect_existing = run_command(["docker", "image", "inspect", image],
+                                   logs / "image.json", 60)
+    if inspect_existing.returncode != 0 or inspect_existing.timed_out:
+        (logs / "pull.log").write_text("image missing locally; pulling from registry\n",
+                                       encoding="utf-8")
+        execute(["docker", "pull", image], logs / "pull.log", 3600)
+    else:
+        (logs / "pull.log").write_text("image present locally; pull skipped\n", encoding="utf-8")
     pull_ms = int((time.monotonic() - started) * 1000)
     execute(["docker", "image", "inspect", image], logs / "image.json")
     name = f"vfl-inspect-{uuid4().hex}"
@@ -56,9 +65,18 @@ def prepare_image(row, case_id, data_root, logs):
             raise ValueError("Inspect the actual secb repro function manually")
         repro_body = repro_match.group(1)
         poc_paths = set(re.findall(r"/testcase/[A-Za-z0-9_./-]+", repro_body))
-        if len(poc_paths) != 1:
-            raise ValueError(f"Inspect PoC selection manually: {poc_paths}")
-        poc = poc_paths.pop()
+        # 有些 helper 的 repro 分支同时出现真实 PoC 与占位符（如 /testcase/poc_file），
+        # 以镜像内实际存在的文件为准。
+        existing = set()
+        for index, candidate in enumerate(sorted(poc_paths), start=1):
+            probe = run_command(["docker", "exec", name, "test", "-f", candidate],
+                                logs / f"poc-probe-{index}.log", 30)
+            if probe.returncode == 0 and not probe.timed_out:
+                existing.add(candidate)
+        if len(existing) != 1:
+            raise ValueError(f"Inspect PoC selection manually: found={sorted(poc_paths)} "
+                             f"existing={sorted(existing)}")
+        poc = existing.pop()
         execute(["docker", "exec", name, "test", "-f", poc], logs / "poc-exists.log")
         execute(["docker", "cp", f"{name}:{poc}", str(staging / "original-poc")], logs / "copy-poc.log")
         repro_lines = [line.strip() for line in repro_body.splitlines()

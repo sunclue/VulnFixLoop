@@ -33,6 +33,7 @@ def run_real_case(
     max_tool_calls: int = 30,
     max_duration_ms: int = 1_800_000,
     enable_subagents: bool = True,
+    diagnosis_tool_cap: int = 32,
     build_timeout_s: int = 1200,
     commit_timeout_s: int = 900,
     model: str | None = None,
@@ -65,11 +66,17 @@ def run_real_case(
     patcher = LLMPatcher(client, tracer=active_tracer)
 
     def analyze_bound(case, feedback, version, budget, *, previous_report=None):
+        # 给根因分析单独设工具/时长上限，保证补丁阶段仍有预算可读源码与自检。
+        capped = Budget(
+            max_attempts=budget.max_attempts,
+            max_tool_calls=min(budget.max_tool_calls, diagnosis_tool_cap),
+            max_duration_ms=min(budget.max_duration_ms, 1_200_000),
+        )
         return analyze(
             case,
             feedback,
             version,
-            budget,
+            capped,
             enable_subagents=enable_subagents,
             client=client,
             previous_report=previous_report,
@@ -109,6 +116,7 @@ def run_real_case(
         "mode": "real",
         "status": state["status"],
         "resolved": state["status"] == "passed",
+        "poc_blocked": bool(verify and verify.security_verdict == "blocked"),
         "attempts": len(state["rounds"]),
         "patch_id": last_candidate.patch_id if last_candidate else None,
         "failure_type": verify.failure_type if verify else "none",
@@ -142,6 +150,8 @@ def main():
     parser.add_argument("--temperature", type=float)
     parser.add_argument("--no-subagents", action="store_true",
                         help="关闭根因分析中的按需只读 subAgent（消融实验）")
+    parser.add_argument("--diagnosis-tool-cap", type=int, default=32,
+                        help="根因分析单独的工具调用上限（避免吃光补丁阶段预算）")
     args = parser.parse_args()
     if args.max_attempts < 1 or args.max_tool_calls < 1 or args.max_duration_ms < 1:
         parser.error("预算参数必须全部大于零")
@@ -155,6 +165,7 @@ def main():
         max_tool_calls=args.max_tool_calls,
         max_duration_ms=args.max_duration_ms,
         enable_subagents=not args.no_subagents,
+        diagnosis_tool_cap=args.diagnosis_tool_cap,
         build_timeout_s=args.build_timeout_s,
         commit_timeout_s=args.commit_timeout_s,
         model=args.model,

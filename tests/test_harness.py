@@ -239,6 +239,23 @@ class HarnessTest(unittest.TestCase):
             prepare_case(self.meta, "case-001", self.root / "source", self.root / "data",
                          poc_path_in_image="/testcase/poc")
 
+    def test_format_patch_preamble_is_stripped(self):
+        patch = (
+            "From 0123456789abcdef Mon Sep 17 00:00:00 2001\n"
+            "From: Example <example@example.com>\n"
+            "Subject: [PATCH] fix bounds check\n\n"
+            "---\n parse.c | 1 +\n 1 file changed, 1 insertion(+)\n\n"
+            "diff --git a/parse.c b/parse.c\n"
+            "--- a/parse.c\n+++ b/parse.c\n@@ -1 +1 @@\n"
+            "-int main(void) { return 0; }\n+int main(void) { return 1; }\n"
+        )
+        public = prepare_case(dict(self.meta, patch=patch), "case-002",
+                              self.root / "source", self.root / "data",
+                              poc_path_in_image="/testcase/poc")
+        gold = (public.parents[2] / "private" / "case-002" / "gold.diff").read_text(
+            encoding="utf-8")
+        self.assertTrue(gold.startswith("diff --git a/parse.c"))
+
     def test_missing_functional_configuration_is_not_fabricated_pass(self):
         harness = self.harness()
         harness.meta["functional_checks"] = {}

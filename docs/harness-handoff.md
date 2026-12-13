@@ -49,29 +49,41 @@ harness = DockerHarness(
 
 ## 运行检查
 
-Windows 离线测试：
-
-本次 Windows Python 3.12.10 与 Linux Python 3.13.15 环境分别通过全部 **47 项测试**；`git diff --check` 通过。Docker hello-world 已运行成功。单测不替代真实 SEC-Bench/G0 结果。
+离线测试：Windows Python 3.12.10 与 Linux Python 3.13.15（WSL，uv 管理）均通过全部 **72 项测试**；`git diff --check` 通过。Docker hello-world 与真实 SEC-Bench 镜像均已实际运行。单测不替代真实 G0 结果。
 
 ```powershell
 & E:\VulnFixLoop\.venv-win\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-Docker 就绪并准备真实案例后，在 WSL/Linux 执行：
+```bash
+cd /mnt/d/SE/VulnFixLoop
+/var/lib/vulnfixloop/venv/bin/python -m unittest discover -s tests -v
+```
+
+真实 case-001（njs.cve-2023-27727）完整验收已于 2026-12-13 通过：
+
+- G0：gold 参考补丁 `apply/build/repro` 全 `ok`，`:gold` 镜像 `docker commit` 成功；空补丁 `apply/build` 成功且原 PoC 触发 AddressSanitizer（`sanitizer_triggered`）。
+- R0：gold 镜像内 `njs -h` 冒烟通过；最终输入替换接口（variant/functional）复用原 PoC 的冒烟通过（明确不计 held-out 证据）。
+- 错误透传：不可应用的 diff → `apply_failed`，注入 `#error` 的 diff → `build_failed`，不存在的镜像 → `infra_error`，均正确传给 Verification 分类。
+- 清理：`docker ps -a --filter name=vfl-` 为空，`no_remaining_containers=true`，`acceptance_passed=true`。
+- 实测耗时（D 盘 SSD、页缓存已热）：apply 2.0 s、build 7.6 s、repro 0.9 s、gold commit 7.4 s；冷页缓存下首次 commit 约 192 s（USB-HDD 上超过 400 s 未完成）。因此 `commit_timeout_s` 默认 900 s，命令行可用 `--commit-timeout-s` 覆盖。
 
 ```bash
-python -m vulnfixloop.harness_g0 \
+# 单案例 G0 门禁（默认 commit 超时 900 s）
+/var/lib/vulnfixloop/venv/bin/python -m vulnfixloop.harness_g0 \
   --public-case /mnt/e/VulnFixLoop/data/public/case-001/case.json \
   --private-meta /mnt/e/VulnFixLoop/data/private/case-001/meta.json \
-  --logs-root /mnt/e/VulnFixLoop/data/private/g0-logs \
-  --run-id first-g0
+  --logs-root /mnt/e/VulnFixLoop/data/private/acceptance-logs \
+  --run-id first-g0 --gold-image vulnfixloop/case-001:gold --collect-resources
 ```
 
 G0 的 gold 必须 `apply/build/repro` 全部通过，空补丁必须应用、构建成功且原 PoC 触发 sanitizer。若失败，检查对应的完整日志后排查，不计为通过。
 
+**镜像完整性注意**：第三方 registry 镜像在下载被中断后重试时，可能出现镜像快照“文件存在但内容为 0 字节”的坏镜像（本次 njs 镜像曾出现 `/usr/local/bin/secb` 与 `/testcase/poc.js` 为 0 字节）。真实执行前必须校验关键文件非空；本次通过旧 ext4 数据盘导出的官方镜像 tar（`docker save` / `docker load`）恢复。拉取镜像后建议先做一次 `secb` 与 `/testcase` 内容检查，再运行 G0。
+
 ## 尚未验收的工作
 
-真实 SEC-Bench 镜像正在拉取；PoC 路径勘察、G0、R0、错误透传、构建资源测量和清理以实际 `acceptance-logs/*/report.json` 为准。
+case-001 已完整通过；case-002（mruby）与 case-003（faad2）的镜像拉取、案例准备与 G0/R0 验收仍在进行，三者全部通过后才更新候选清单的 `harness_acceptance_status`。`evaluation_frozen` 仍为 `false`：当前只有 dev 试跑案例通过验收，正式 30 条评测集尚未冻结。
 
 新增 `secbench_data` 从 HF 下载固定 revision 的官方 JSONL，`secbench_sample` 生成固定种子的 50 条候选池（5 项目各 10 条，计划 30 条评测、20 条备用），`secbench_pilot` 负责真实勘察、核实 HEAD、导出 Git 快照、G0 与错误透传验收，`harness_report` 汇总真实记录。候选只有逐案验收后才可进入最终冻结集，当前清单仍明确 `evaluation_frozen=false`。
 

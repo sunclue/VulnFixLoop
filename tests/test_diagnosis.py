@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from vulnfixloop.contracts import Budget, CaseInput, CheckResult, EvidenceRef, VerifyReport
-from vulnfixloop.diagnosis import analyze
+from vulnfixloop.diagnosis import analyze, load_action
 from vulnfixloop.llm import LLMConfig, OpenAICompatibleClient
 
 
@@ -55,7 +55,7 @@ class DiagnosisTest(unittest.TestCase):
         self.assertTrue(result.open_questions)
 
     def test_invalid_output(self):
-        result = self.diagnose([{}, {}])
+        result = self.diagnose([{}, {}, {}])
         self.assertEqual(result.status, "needs_evidence")
         self.assertEqual(result.usage.tool_calls, 0)
 
@@ -214,3 +214,47 @@ class DiagnosisTest(unittest.TestCase):
         result = self.diagnose([READ, other, draft, PASS])
         self.assertEqual(result.repair_targets, ("settings.py:1-2",))
         self.assertIn("read-2", [ref.evidence_id for ref in result.evidence_refs])
+
+    def test_load_action_takes_first_json_object(self):
+        parsed = load_action('{"action":"read","path":"settings.py","start":1,"end":2}\n'
+                             '{"action":"gap","claim":"x","open_questions":["y"]}')
+        self.assertEqual(parsed["action"], "read")
+        with self.assertRaises(ValueError):
+            load_action("   ")
+
+    def test_public_observation_file_is_readable(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name)
+        repo = root / "repo"
+        repo.mkdir()
+        (repo / "settings.py").write_text("def theme(value):\n    return value or 'system'\n")
+        (root / "observations").mkdir()
+        (root / "observations" / "baseline_san.log").write_text(
+            "ERROR: AddressSanitizer: SEGV\n    #0 0x1 in theme settings.py:2\n")
+        case = CaseInput("case", "baseline", "Check theme", str(repo),
+                         observation_refs=(EvidenceRef(
+                             "obs", "observation", "observations/baseline_san.log",
+                             "sanitizer", "基线观测"),))
+        source = {"id": "read-2", "quote": "    return value or 'system'"}
+        draft = dict(action="report", status="ready", claim="Normalize theme before fallback.",
+                     observation=dict(statement="Crash at theme.", support=[source]),
+                     mechanism_support=[source],
+                     edit_targets=[dict(read_id="read-2", required_change="normalize")],
+                     preserve=[dict(statement="Keep the empty-input fallback.", support=[source])],
+                     alternatives=[], open_questions=[])
+        review = dict(action="review", necessary_edit_ids=["read-2"], unsupported_or_blocking=[])
+        stream = iter([draft, review])
+        requests = []
+
+        def post(url, headers, payload, timeout):
+            requests.append(payload["messages"])
+            return {"choices": [{"message": {"content": json.dumps(next(stream))}}],
+                    "usage": {"prompt_tokens": 5, "completion_tokens": 2}}
+
+        client = OpenAICompatibleClient(LLMConfig("offline", "test", "fake"), post_fn=post)
+        result = analyze(case, None, 1, Budget(max_tool_calls=6), client=client)
+        self.assertEqual(result.status, "ready")
+        self.assertEqual(result.repair_targets, ("settings.py:1-2",))
+        self.assertEqual(result.usage.tool_calls, 2)
+        self.assertIn("observations/baseline_san.log", json.dumps(requests[0], ensure_ascii=False))

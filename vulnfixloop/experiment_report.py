@@ -22,7 +22,9 @@ def _config_key(summary: dict) -> tuple:
 
 def collect(runs_root: Path, *, latest_per_case: bool = True) -> list[dict]:
     rows = []
-    for path in sorted(Path(runs_root).glob("*/summary.json"), key=lambda p: p.stat().st_mtime):
+    paths = sorted(Path(runs_root).glob("*/summary.json"),
+                   key=lambda p: (p.stat().st_mtime_ns, str(p)))
+    for path in paths:
         try:
             summary = json.loads(path.read_text(encoding="utf-8"))
         except ValueError:
@@ -41,6 +43,7 @@ def collect(runs_root: Path, *, latest_per_case: bool = True) -> list[dict]:
 def summarize(rows: list[dict]) -> dict:
     total = len(rows)
     resolved = sum(1 for row in rows if row.get("resolved"))
+    poc_blocked = sum(1 for row in rows if row.get("poc_blocked"))
     failures = {}
     for row in rows:
         if row.get("resolved"):
@@ -57,6 +60,8 @@ def summarize(rows: list[dict]) -> dict:
         "cases": total,
         "resolved": resolved,
         "resolved_rate": round(resolved / total, 4) if total else None,
+        "poc_blocked": poc_blocked,
+        "poc_blocked_rate": round(poc_blocked / total, 4) if total else None,
         "attempts_total": attempts,
         "attempts_mean": round(attempts / total, 2) if total else None,
         "prompt_tokens": prompt,
@@ -70,13 +75,14 @@ def render_markdown(rows: list[dict], stats: dict, title: str = "Agent 自动修
     lines = [f"# {title}", "",
              "本表由 `python -m vulnfixloop.experiment_report` 从 `runs/*/summary.json` 离线复算，"
              "每个案例的同一配置只取最近一次运行。", "",
-             "| 案例 | 状态 | 修复成功 | 轮次 | 失败分类 | 模型 | subAgent | tokens(入/出) | 耗时 s |",
-             "|---|---|---|---:|---|---|---|---|---:|"]
+             "| 案例 | 状态 | 修复成功(含R0) | PoC 阻断 | 轮次 | 失败分类 | 模型 | subAgent | tokens(入/出) | 耗时 s |",
+             "|---|---|---|---:|---:|---|---|---|---|---:|"]
     for row in sorted(rows, key=lambda item: item.get("case_id", "")):
         usage = row.get("usage", {})
         mark = "通过" if row.get("resolved") else "失败"
+        blocked = "是" if row.get("poc_blocked") else "否"
         lines.append(
-            f"| {row.get('case_id')} | {row.get('status')} | {mark} | {row.get('attempts')} | "
+            f"| {row.get('case_id')} | {row.get('status')} | {mark} | {blocked} | {row.get('attempts')} | "
             f"{row.get('failure_type')} | {row.get('model')} | "
             f"{'开' if row.get('enable_subagents') else '关'} | "
             f"{usage.get('prompt_tokens', 0)}/{usage.get('completion_tokens', 0)} | "
@@ -84,7 +90,8 @@ def render_markdown(rows: list[dict], stats: dict, title: str = "Agent 自动修
         )
     lines += ["", "## 汇总", "",
               f"- 案例数：{stats['cases']}",
-              f"- 修复成功：{stats['resolved']}（成功率 {stats['resolved_rate']}）",
+              f"- 修复成功（含 R0 冒烟）：{stats['resolved']}（成功率 {stats['resolved_rate']}）",
+              f"- 官方 strict 口径（原 PoC 阻断）：{stats['poc_blocked']}（{stats['poc_blocked_rate']}）",
               f"- 平均轮次：{stats['attempts_mean']}",
               f"- tokens：{stats['prompt_tokens']} 入 / {stats['completion_tokens']} 出",
               f"- 失败分类：{json.dumps(stats['failures'], ensure_ascii=False)}", ""]

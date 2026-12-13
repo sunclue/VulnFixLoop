@@ -21,6 +21,19 @@ def _redact(text: str, case_id: str) -> str:
     return text
 
 
+def _normalize_patch(patch: str) -> str:
+    """Strip mail/commit preamble so `git apply` always receives a plain diff.
+
+    Some SEC-Bench rows store `git format-patch` output; older Git versions in
+    the case images reject the mail header with "unrecognized input".
+    """
+    text = patch.replace("\r\n", "\n")
+    marker = text.find("diff --git ")
+    if marker > 0:
+        text = text[marker:]
+    return text
+
+
 def prepare_case(metadata: dict, case_id: str, snapshot: Path, data_root: Path,
                  *, poc_path_in_image: str, baseline_reproduced: bool | None = None,
                  functional_checks: dict[str, str] | None = None) -> Path:
@@ -42,7 +55,7 @@ def prepare_case(metadata: dict, case_id: str, snapshot: Path, data_root: Path,
         raise FileExistsError("案例已存在，拒绝覆盖")
     report = _redact(metadata.get("sanitizer_report", ""), case_id)
     description = _redact(metadata["bug_description"], case_id)
-    gold = metadata.get("patch", "")
+    gold = _normalize_patch(metadata.get("patch", ""))
     if gold.strip() and gold.strip() in description + report:
         raise ValueError("公开文本含参考补丁")
     public.mkdir(parents=True)
