@@ -20,6 +20,7 @@
 vulnfixloop/
 ├── AGENTS.md                 # 本文件
 ├── README.md                 # 运行说明与模块索引
+├── EXPERIMENT.md             # 4 人小组 SEC-Bench 三组对照实验与评测手册
 ├── .env.example              # OpenAI 兼容 API 与 Langfuse 配置模板（复制到 .env 使用）
 ├── requirements.txt          # 核心依赖（langgraph 等）
 ├── requirements-dev.txt      # 可选调试依赖（langfuse）

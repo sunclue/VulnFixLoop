@@ -194,4 +194,4 @@ Linux 或 macOS 上使用 `.venv/bin/python`。默认场景 `success`。输出�
 | Verification（丁） | [verification.py](vulnfixloop/verification.py) | [docs/specs/verification.md](docs/specs/verification.md) | 独立规则裁判、`repro` 失败分流与可选语义 Reviewer |
 | Oracle & Eval（丁） | [oracle.py](vulnfixloop/oracle.py)、[eval_pipeline.py](vulnfixloop/eval_pipeline.py)、[pipeline_cli.py](vulnfixloop/pipeline_cli.py) | [docs/specs/oracle-eval.md](docs/specs/oracle-eval.md) | 案例准入、私有评测基线、冻结补丁评测、B0–B3 与消融指标复算 |
 
-完整 SEC-Bench 结构与端到端模块走查见 [docs/secbench-walkthrough.md](docs/secbench-walkthrough.md)。编排入口 `build_graph()` 接收各模块函数，联调时可逐个替换。协作开发时请遵循 [AGENTS.md](AGENTS.md) 中的验收与文档同步要求。
+完整 SEC-Bench 结构与端到端模块走查见 [docs/secbench-walkthrough.md](docs/secbench-walkthrough.md)，小组多实例对照实验与评测手册见 [EXPERIMENT.md](EXPERIMENT.md)。编排入口 `build_graph()` 接收各模块函数，联调时可逐个替换。协作开发时请遵循 [AGENTS.md](AGENTS.md) 中的验收与文档同步要求。
