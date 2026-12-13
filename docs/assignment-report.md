@@ -8,7 +8,7 @@
 
 VulnFixLoop 是一个基于 LangGraph 的自动化漏洞修复 Agent：从公开漏洞描述与源码快照出发，由 Diagnosis 定位根因，Patcher 生成候选补丁，Harness 在真实构建环境中执行“打补丁 → 编译 → 原 PoC 复现”，Verification 依据客观执行记录判定安全与回归结论，失败时按原因回退到根因或补丁阶段迭代，直至修复成功或预算耗尽。评测采用 SEC-Bench 官方镜像与元数据。
 
-本人负责 Harness（真实执行层）与实验环境：完成 WSL2 + Docker 隔离容器执行、案例公开/私有双视图、G0 验收门禁、资源采样与清理、离线准备与验收脚本；集成 Diagnosis 分支并搭建真实案例的 Agent 端到端入口与实验汇总。主要结果：三条 dev 试跑案例（njs / mruby / faad2）**全部通过真实 Harness 验收（3/3）**；oracle 根因注入下，LLM Patcher 在 njs 案例上一轮生成补丁并通过真实 Docker 验证（PoC 阻断、冒烟通过、无回归），完整闭环可运行；纯 Agent 闭环（B3）在 njs 案例上因根因证据校验未通过以 `needs_evidence` 收尾，未进入补丁阶段，暴露出诊断阶段是当前自动化瓶颈。
+本人负责 Harness（真实执行层）与实验环境：完成 WSL2 + Docker 隔离容器执行、案例公开/私有双视图、G0 验收门禁、资源采样与清理、离线准备与验收脚本；集成 Diagnosis 分支并搭建真实案例的 Agent 端到端入口与实验汇总。主要结果：三条 dev 试跑案例（njs / mruby / faad2）**全部通过真实 Harness 验收（3/3）**；oracle 根因注入下，LLM Patcher 在 3 个案例中 2 个一轮生成补丁并通过真实 Docker 验证（PoC 阻断、冒烟通过、无回归），完整闭环可运行；标准预算的纯 Agent 闭环（B3）三案例均在诊断阶段以 `needs_evidence` 收尾（0/3），暴露出诊断阶段的证据充分性是当前自动化瓶颈。
 
 ## 1 项目背景与目标
 
@@ -74,7 +74,7 @@ DockerHarness（甲）：真实容器内 apply → build → repro → functiona
 | 错误透传：注入 `#error` 的 diff | 通过 | `build_failed` → Verification `candidate_failed` |
 | 错误透传：不存在的镜像 | 通过 | `infra_error` → Verification `infra_error` |
 | 容器清理 | 通过 | `docker ps -a --filter name=vfl-` 为空，`no_remaining_containers=true` |
-| 离线单测 | 通过 | Linux 3.13.15 最终 78 项、Windows 3.12.10 76 项（Windows 环境在磁盘事故前验证） |
+| 离线单测 | 通过 | Linux 3.13.15 与 Windows 3.12.10 各 79 项 |
 
 ### 4.2 三条 dev 试跑案例验收结果（2026-12-13）
 
@@ -99,40 +99,77 @@ DockerHarness（甲）：真实容器内 apply → build → repro → functiona
 - 模型：`deepseek-v4-pro`（OpenAI 兼容 `/chat/completions`，temperature 0），Agent 为完整 B3（Diagnosis + LLMPatcher + DockerHarness + Verification，LangGraph 编排）。
 - 预算：`max_attempts=3`、`max_tool_calls=60`、单案例 60 min；根因分析单独上限 30 次工具调用 / 20 min，保证补丁阶段有预算。
 - 成功定义：最终 `VerifyReport` 的 `security_verdict=blocked`（原 PoC 被阻断）且 R0 冒烟通过（`resolved`）；同时单独报告官方 strict 口径（仅 PoC 阻断）。
-- 案例：三条 dev 试跑案例。
+- 案例：三条 dev 试跑案例；数据使用 D 盘副本 `D:\VulnFixLoopData\data-primary`（与 E 盘原始数据 MD5 一致），全部执行真实镜像构建与容器验证。
+- 评测集冻结：本次实验实际使用的 3 条 dev 案例已冻结为 `D:\VulnFixLoopData\experiment-sets\dev-pilot-3-frozen.json`（`frozen=true`，记录 public/private 目录树 SHA-256、gold SHA-256、镜像 ID、验收状态与冻结时间，数据集 revision 固定 `11422e77…`）。SEC-Bench 30 条正式评测集仍为 `evaluation_frozen=false`，本清单不替代正式集。
+- 报告口径：先分别给出标准预算 B3、预算敏感性 B3-large 与 oracle 上界三组结果，再在 §5.5 给出合并工件，避免把不同协议混成一个“成功率”。
 
 ### 5.2 结果
 
-| 实验 | 案例 | 结果 | 轮次 | 工具调用 | tokens（入/出） | 耗时 |
-|---|---|---|---|---|---|---|
-| B3 全 Agent（自动根因） | case-001 njs | `needs_evidence`，未进入补丁阶段 | 0 | 30 | 450,946 / 72,379 | 846 s |
-| B3 全 Agent（自动根因） | case-002/003 | 数据盘中断，无有效结论 | — | — | — | — |
-| oracle 根因注入（补丁+验证闭环真实执行） | case-001 njs | **通过（resolved）**，官方 strict PoC 阻断 | 1 | 3 | 2,820 / 6,211 | 70 s |
-| oracle 根因注入 | case-002/003 | 数据盘中断，无有效结论 | — | — | — | — |
+**B3 全 Agent（自动根因 + 补丁 + 验证闭环，标准预算）**
 
-oracle case-001 的详细结果：LLM 依据注入的根因报告自行生成补丁，在 njs 真实镜像内 `git apply` 成功、`make -j28`（ASan）构建成功，原 PoC 不再崩溃（`security_verdict=blocked`），`njs -h` 冒烟通过（`regression_status=pass`）。其补丁在 `src/njs_object_prop.c` 为白洞（`NJS_WHITEOUT`）条目增加判断、在 `src/njs_value.c` 处理已失效属性值的删除路径，与官方参考修复属于同一机制（官方补丁同样修改这两处），属于**独立生成的等价修复**而非直接复制。
+| 案例 | 状态 | 轮次 | 工具调用 | tokens（入/出） | 耗时 |
+|---|---|---:|---:|---|---:|
+| case-001 njs | `needs_evidence`（未进入补丁阶段） | 0 | 30 | 507,687 / 73,526 | 821 s |
+| case-002 mruby | `needs_evidence`（未进入补丁阶段） | 0 | 22 | 220,318 / 31,050 | 706 s |
+| case-003 faad2 | `needs_evidence`（未进入补丁阶段） | 0 | 10 | 104,485 / 14,371 | 229 s |
+| **汇总** | **0/3 resolved** | 0 | — | 832,490 / 118,947 | — |
 
-### 5.3 失败分析
+**oracle 根因注入上界（补丁 + 验证闭环真实执行）**
 
-- B3 在 njs 上的失败点在诊断阶段而非补丁/验证：Agent 已定位到 `src/njs_object_prop.c` 附近的实际缺陷区域并多次读取相关源码，但最终报告因证据引用校验未通过（多行引用与带行号摘录不完全匹配）以 `needs_evidence` 收尾；该问题已定位并修复（引用比较容忍行号前缀、引用可修复缺口增加一次定向补正、观测文件可从公开案例目录读取、JSON 解析容忍多对象输出），修复后的完整 B3 复跑因 E 盘数据盘断开而中断，尚未形成最终成功率结论。
-- 诚实结论：**当前尚无稳定的 B3 自动修复成功率**；已完成的一项是 B3 在 njs 上 0/1（`needs_evidence`）与 oracle 根因注入下 1/1 成功。后者证明了 Patcher + Harness + Verification 的真实闭环可用，前者说明 Diagnosis 的证据纪律/收敛仍是主要瓶颈。
+| 案例 | 状态 | 轮次 | 工具调用 | tokens（入/出） | 耗时 | 关键结果 |
+|---|---|---:|---:|---|---:|---|
+| case-001 njs | **passed** | 1 | 3 | 2,820 / 10,418 | 111 s | PoC 阻断、R0 通过、patch `c43af8ef…` |
+| case-002 mruby | `budget_exhausted` | 3 | 12 | 14,021 / 34,692 | 419 s | 3 次均可构建但 PoC 仍崩，`candidate_failed` |
+| case-003 faad2 | **passed** | 1 | 2 | 2,213 / 7,286 | 85 s | PoC 阻断、R0 通过、patch `1937ffd7…` |
+| **汇总** | **2/3 resolved（0.667）** | 1.67 | — | 19,054 / 52,396 | — | 官方 strict PoC 阻断 2/3 |
 
-## 6 数据盘事故与实验局限
+### 5.3 结果分析
 
-- **数据盘事故**：2026-12-13 约 14:09，承载 `E:\VulnFixLoop`（公开/私有案例数据、gold、完整日志、runs、SEC-Bench 数据集与 Windows 离线 venv）的 Lenovo USB 3.1 移动硬盘被 Windows 报为 “CM_PROB_PHANTOM（设备未连接，Code 45）”，即物理断开。D 盘上的代码仓库、Docker 数据盘（含全部镜像与 gold 镜像）、WSL Python 环境与全部文档不受影响。重新插上该移动硬盘后，原始数据与日志应可恢复；恢复后可直接复跑 §5 未完成的实验。
+- **oracle case-001（njs）**：LLM 依据根因报告自行生成补丁：`src/njs_object_prop.c` 在 hash/shared_hash 命中白洞条目（`NJS_WHITEOUT`）时继续查找、`src/njs_value.c` 删除时对失效值回退 `undefined`。该补丁与官方参考修复属于同一机制、同两个文件，但为独立生成；真实镜像内 `git apply` 成功、`make -j28`（ASan）构建成功、原 PoC 不再崩溃、`njs -h` 冒烟通过。两次独立运行（E 盘数据一次、D 盘副本一次）产生**完全相同的 patch_id**（`c43af8ef…`），说明 temperature 0 下该路径可复现。
+- **oracle case-003（faad2）**：LLM 生成的补丁为 `rt = calc_sbr_tables(...); if (rt > 0) result = rt;`，与官方 `result += calc_sbr_tables(...)` 都属于“不再丢弃 SBR 表回退错误码”的修复；真实构建后原 PoC 被阻断、冒烟通过。
+- **oracle case-002（mruby）失败**：官方修复要求在 `src/vm.c` 中 13 个可能触发 `mrb_realloc` 的位置重新取 `mrb->c->ci`。注入的 oracle 根因只点名了 3 处；Patcher 忠实按报告生成补丁（attempt-01/02 均为这 3 处刷新，方向与官方前三个 hunk 一致；attempt-03 改为宏级 `regs` 刷新），3 次构建均成功但原 PoC 仍触发 ASan heap-use-after-free，最终 `candidate_failed`。这说明**根因描述的完整性直接决定补丁完备性**，也验证了 Harness/Verification 能正确识别“编译通过但漏洞未修复”的候选。
+- **B3 全 Agent 的失败点在诊断阶段而非补丁/验证**：三个案例均以 `needs_evidence` 收尾，没有生成候选补丁。逐案原因：
+  - njs：用满 30 次工具调用预算后仍有真实证据缺口——无法从公开证据确认触发 PoC 的属性描述符路径、以及是否还有其他调用点把 `NJS_PROP_PTR_UNSET` 赋给 getter/需要同样防护；其报告已经定位到 `NJS_PROP_PTR_UNSET`/`njs_object_property` 机制，方向接近真实根因。
+  - mruby：22 次工具调用后，复核要求的“修改位置上的直接证据”始终无法满足，按证据纪律收尾。
+  - faad2：10 次工具调用后仍存在引用文字与可见摘录不一致的问题，一次定向补正后仍未通过。
+- 本轮 B3 使用的是已修复“引用行号前缀、观测文件读取、JSON 容错、引用补正轮次”等问题的代码（离线 79 项测试通过），因此上述失败不是格式鲁棒性问题，而是**证据充分性/收敛策略**问题：当前 Diagnosis 在公开证据不足时严格选择 `needs_evidence` 而不是降低证据标准，这是设计取舍，但导致真实案例上的自动修复成功率为 0。
+- **诚实结论**：标准预算下 B3 自动修复成功率 **0/3**（全部在诊断阶段止步）；oracle 根因注入下 **2/3**，证明 Patcher + Harness + Verification 的真实闭环可用，主要瓶颈在 Diagnosis。作为预算敏感性对照，另以 45 次工具调用上限对 njs 复跑（B3-large）并单独记录其结果。
+
+### 5.4 预算敏感性对照（B3-large，njs）
+
+以 `--diagnosis-tool-cap 45`、单案例 90 min 预算对 case-001 复跑（运行 `b3large-case-001-20261213-150549`）：
+
+| 配置 | 状态 | 工具调用 | tokens（入/出） | 耗时 |
+|---|---|---:|---|---:|
+| 标准预算（诊断上限 30 次调用） | `needs_evidence` | 30（用满） | 507,687 / 73,526 | 821 s |
+| 大预算（诊断上限 45 次调用） | `needs_evidence` | 9（未用满） | 59,623 / 13,975 | 235 s |
+
+结论：**诊断预算不是 B3 的瓶颈**。大预算下模型仅用 9 次调用即被复核驳回（复核指出其草案把修复点归到 `njs_vm_invoke`，与 ASan 栈中的 `njs_function_call2` 路径不符，且 preserve 引用不支持结论），随后以证据不足收尾。主要限制是模型假设质量与证据充分性，而非工具配额。
+
+### 5.5 汇总工件与可复现说明
+
+- 合并汇总（3 条 B3 + 1 条 B3-large + 3 条 oracle，共 7 次真实运行）：`D:\VulnFixLoopData\runs-combined\experiment-summary.md`；其中 oracle 子集 2/3 resolved，B3 子集 0/3，B3-large 0/1。
+- 单次运行工件：`runs-b3/`、`runs-b3large/`、`runs-oracle/` 下每个 run 目录（`case.json`、`root_cause.json`、`attempt-*/patch.diff`、`execution.json`、`verify.json`、`trajectory.jsonl`、`summary.json`）；追加式实验日志为各根目录下 `experiment-log.jsonl`。
+- 冻结清单与哈希可用于核对“报告中的数字是否来自同一份数据”；`experiment_report` 可离线复算全部表格。
+
+## 6 数据盘事故、恢复与实验局限
+
+- **事故**：2026-12-13 约 14:09，承载 `E:\VulnFixLoop`（公开/私有案例数据、gold、完整日志、runs、SEC-Bench 数据集与 Windows 离线 venv）的 Lenovo USB 3.1 移动硬盘静默掉线：Windows 报 `CM_PROB_PHANTOM（设备未连接，Code 45）`，USB 总线上不再枚举，PnP/磁盘日志中没有移除或错误事件，判定为物理层掉线（USB-SATA 桥/线缆/供电），而非文件系统或驱动问题。
+- **恢复**：14:33 重新插好硬盘后 E 盘恢复、数据完整：`case.json`、`gold.diff`、`candidate-selection.json` 与掉线前 D 盘副本的 MD5 完全一致，验收 `report.json` 全部在位，顺序读 200 MiB 正常。恢复后立即把 `data/`（42 MB，3102 个文件）与 `runs/` 备份到 `D:\VulnFixLoopData\{data-primary,runs-original}`；§5 的端到端实验全部改从 D 盘副本运行（`VFL_DATA_ROOT` 等环境变量覆盖），不再依赖移动硬盘。
+- **兜底**：新增 `scripts/rebuild-case-data.py`，数据盘不可用时可从官方镜像离线重建公开/私有案例数据（git-archive 源码快照、基线 sanitizer 观测、gold 补丁）；本机已在 `D:\VulnFixLoopData\recovered-data` 重建三案例，其中 case-001 通过 G0 验证。新增 `scripts/backup-data-disk-wsl.sh` 用于数据盘备份。
 - 局限：
   1. 私有 held-out 变体、R1 良性语料差分与 R2 项目自带测试尚未构建（oracle 阶段由丁负责），因此只报告官方 strict 口径与 R0，不报告 `resolved_clean`/`silent_fix_rate`；
   2. 正式评测集未冻结（`evaluation_frozen=false`）：50 条候选池中仅 3 条 dev 试跑通过真实验收，30 条正式集未验收；
   3. 未完成 B0–B3 全矩阵与配对消融；当前只有单模型单次运行结果；
-  4. 端到端样本量小（B3 有效 1 例、oracle 1 例），不能据此给出稳定成功率。
+  4. 端到端样本量小（B3 3 例、oracle 3 例），不能据此给出统计显著的成功率。
 
 ## 7 复现与交付物
 
 ### 7.1 运行前检查
 
-1. 确认 E 盘数据盘已挂载（`E:\VulnFixLoop\data` 与 `logs` 存在）；Docker 数据盘在 `D:\VulnFixLoopData\docker-data.ext4`。
-2. WSL 内启动 Docker：`wsl -d Ubuntu-22.04 -u root -- bash /mnt/d/SE/VulnFixLoop/scripts/install-docker-wsl.sh`（已安装时该脚本会复用现有配置并挂载数据盘）。
-3. 确认镜像：`docker images | grep secb.eval`（njs/mruby/faad2 的 `:patch` 与三条 `:gold`）。
+1. Docker 数据盘在 `D:\VulnFixLoopData\docker-data.ext4`；WSL 内启动：`wsl -d Ubuntu-22.04 -u root -- bash /mnt/d/SE/VulnFixLoop/scripts/install-docker-wsl.sh`（已安装时复用现有配置并挂载数据盘）。
+2. 确认镜像：`docker images | grep secb.eval`（njs/mruby/faad2 的 `:patch` 与三条 `:gold`）。
+3. 案例数据优先级：D 盘备份 `D:\VulnFixLoopData\data-primary`（推荐，掉盘不影响实验）→ E 盘原始 `E:\VulnFixLoop\data` → 必要时用 `scripts/rebuild-case-data.py` 从镜像离线重建。
 
 ### 7.2 关键命令
 
@@ -151,20 +188,35 @@ cd /mnt/d/SE/VulnFixLoop
 # 三案例真实验收（准备+勘察+G0+R0+清理）
 wsl -d Ubuntu-22.04 -u root -- bash /mnt/d/SE/VulnFixLoop/scripts/run-harness-acceptance-wsl.sh
 
-# B3 全 Agent + oracle 根因注入实验（数据盘恢复后一条命令续跑，自动汇总）
-wsl -d Ubuntu-22.04 -u root -- bash /mnt/d/SE/VulnFixLoop/scripts/run-agent-experiments-wsl.sh
+# 数据盘备份（E 盘可用时执行一次）
+wsl -d Ubuntu-22.04 -u root -- bash /mnt/d/SE/VulnFixLoop/scripts/backup-data-disk-wsl.sh
 
-# B3 全 Agent 端到端实验
+# B3 全 Agent / oracle 根因注入实验：从 D 盘数据副本运行（推荐）
+VFL_DATA_ROOT=/mnt/d/VulnFixLoopData/data-primary \
+VFL_LOGS_ROOT=/mnt/d/VulnFixLoopData/experiment-logs \
+VFL_RUNS_ROOT=/mnt/d/VulnFixLoopData/runs-b3 \
+VFL_ORACLE_ROOT=/mnt/d/VulnFixLoopData/data-primary/private/oracle-root-causes \
+bash /mnt/d/SE/VulnFixLoop/scripts/run-agent-experiments-wsl.sh b3
+
+# 单次 B3 / oracle（等价底层命令）
 /var/lib/vulnfixloop/venv/bin/python -m vulnfixloop.real_run \
-  --public-case /mnt/e/VulnFixLoop/data/public/case-001/case.json \
-  --private-meta /mnt/e/VulnFixLoop/data/private/case-001/meta.json \
-  --logs-root /mnt/e/VulnFixLoop/data/private/acceptance-logs \
-  --runs-root /mnt/e/VulnFixLoop/runs \
+  --public-case <data>/public/case-001/case.json --private-meta <data>/private/case-001/meta.json \
+  --logs-root <logs> --runs-root <runs> \
   --max-attempts 3 --max-tool-calls 60 --max-duration-ms 3600000 --diagnosis-tool-cap 30
-
-# oracle 根因注入的上界实验（补丁+验证闭环真实执行）
 /var/lib/vulnfixloop/venv/bin/python -m vulnfixloop.real_run ... \
-  --root-cause-json /mnt/e/VulnFixLoop/data/private/oracle-root-causes/case-001.json
+  --root-cause-json <data>/private/oracle-root-causes/case-001.json
+
+# 数据盘不可用时从官方镜像重建案例数据
+PYTHONPATH=. /var/lib/vulnfixloop/venv/bin/python scripts/rebuild-case-data.py \
+  --specs /mnt/d/VulnFixLoopData/recovery-specs \
+  --data-root /mnt/d/VulnFixLoopData/recovered-data
+
+# 冻结本次实验使用的 dev-pilot 评测子集（哈希锁定）
+PYTHONPATH=. /var/lib/vulnfixloop/venv/bin/python scripts/freeze-evaluation-set.py \
+  --data-root /mnt/d/VulnFixLoopData/data-primary \
+  --cases case-001 case-002 case-003 \
+  --dataset-manifest /mnt/d/VulnFixLoopData/data-primary/private/dataset/11422e774857272b8f5460c699dca7a64046308b/manifest.json \
+  --output /mnt/d/VulnFixLoopData/experiment-sets/dev-pilot-3-frozen.json
 
 # 汇总
 /var/lib/vulnfixloop/venv/bin/python -m vulnfixloop.harness_report \
@@ -172,11 +224,13 @@ wsl -d Ubuntu-22.04 -u root -- bash /mnt/d/SE/VulnFixLoop/scripts/run-agent-expe
   --selection /mnt/e/VulnFixLoop/data/private/candidate-selection.json \
   --output docs/acceptance-report.md
 /var/lib/vulnfixloop/venv/bin/python -m vulnfixloop.experiment_report \
-  --runs-root /mnt/e/VulnFixLoop/runs
+  --runs-root /mnt/d/VulnFixLoopData/runs-b3
+/var/lib/vulnfixloop/venv/bin/python -m vulnfixloop.experiment_report \
+  --runs-root /mnt/d/VulnFixLoopData/runs-oracle
 ```
 
 ### 7.3 交付清单
 
-- 代码：`vulnfixloop/`（harness、harness_g0、prepare_case、secbench_pilot、real_run、diagnosis、patching、verification、graph、artifacts、llm、tools、observability、experiment_report、harness_report、secbench_data/sample）；`scripts/`（WSL Docker 安装、镜像拉取/层恢复、验收入口）；`tests/`（Linux 78 项离线测试）。
+- 代码：`vulnfixloop/`（harness、harness_g0、prepare_case、secbench_pilot、real_run、diagnosis、patching、verification、graph、artifacts、llm、tools、observability、experiment_report、harness_report、freeze_set、secbench_data/sample）；`scripts/`（WSL Docker 安装、镜像拉取/层恢复、验收、实验运行、数据盘备份、案例离线重建、评测子集冻结）；`tests/`（Linux 3.13.15 与 Windows 3.12.10 各 81 项离线测试）。
 - 文档：本报告、[acceptance-report.md](acceptance-report.md)（三条案例验收与资源采样汇总）、[harness-handoff.md](harness-handoff.md)（执行层交接与复现命令）。
-- 评测侧私有资产（E 盘数据盘）：`data/public|private/<case_id>`、`gold.diff`、`oracle-root-causes/`、`acceptance-logs/`、`runs/`。这些不含在 Git 仓库中。
+- 评测侧私有资产：E 盘 `E:\VulnFixLoop\data`（原始）；D 盘 `D:\VulnFixLoopData\{data-primary,runs-original,runs-b3,runs-b3large,runs-oracle,runs-combined,experiment-logs,experiment-sets,recovered-data}`（备份、实验工件、冻结清单与重建数据）。这些不含在 Git 仓库中。

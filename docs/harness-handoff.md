@@ -127,6 +127,23 @@ PYTHONPATH=. /var/lib/vulnfixloop/venv/bin/python scripts/rebuild-case-data.py
 
 重建参数（私有元数据、gold 补丁）放在 `D:\VulnFixLoopData\recovery-specs`，脚本通过 `--specs/--data-root/--work-root` 指定；重建后同样要跑 G0/验收再用于实验。
 
+实验完成后冻结本次实际评测子集并合并汇总（避免把不同协议混成一个成功率）：
+
+```bash
+# 冻结 dev-pilot 3 案例（公开/私有目录树、gold、镜像 ID、验收状态哈希锁定）
+PYTHONPATH=. /var/lib/vulnfixloop/venv/bin/python scripts/freeze-evaluation-set.py \
+  --data-root /mnt/d/VulnFixLoopData/data-primary \
+  --cases case-001 case-002 case-003 \
+  --dataset-manifest /mnt/d/VulnFixLoopData/data-primary/private/dataset/11422e774857272b8f5460c699dca7a64046308b/manifest.json \
+  --output /mnt/d/VulnFixLoopData/experiment-sets/dev-pilot-3-frozen.json
+
+# 合并多个 runs 根目录后统一复算表格（experiment_report 读取 experiment-log.jsonl）
+/var/lib/vulnfixloop/venv/bin/python -m vulnfixloop.experiment_report \
+  --runs-root /mnt/d/VulnFixLoopData/runs-combined
+```
+
+注意：`scripts/run-agent-experiments-wsl.sh` 末尾只从 `$ACCEPT`（默认 `$DATA/private/acceptance-logs`，可用 `VFL_ACCEPTANCE_LOGS` 覆盖）刷新验收报告，不会用实验日志覆盖它。
+
 资源采样由 `collect_resources=True` 开启，保存 `memory.peak / memory.events` 及 `docker inspect --size`；内存是新候选容器截至该阶段的累计峰值。底层最终输入替换接口的冒烟使用原 PoC，明确不计为 held-out 变体或 R1 差分实验。
 
 编译超时默认 1200 秒，但公共案例预算默认 600000 毫秒，两者需要按真实 G0 耗时与组内口径校准；本分支未擅自修改公共预算。
