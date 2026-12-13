@@ -74,7 +74,8 @@ DockerHarness（甲）：真实容器内 apply → build → repro → functiona
 | 错误透传：注入 `#error` 的 diff | 通过 | `build_failed` → Verification `candidate_failed` |
 | 错误透传：不存在的镜像 | 通过 | `infra_error` → Verification `infra_error` |
 | 容器清理 | 通过 | `docker ps -a --filter name=vfl-` 为空，`no_remaining_containers=true` |
-| 离线单测 | 通过 | Linux 3.13.15 与 Windows 3.12.10 各 79 项 |
+| 公开视图静态审计 | 通过 | 3 案例 `ok=true`、0 issue（451/618/231 个公开文件；无 CVE/修复提交泄露、无 gold/oracles/.git、引用不越界） |
+| 离线单测 | 通过 | Linux 3.13.15 与 Windows 3.12.10 各 84 项 |
 
 ### 4.2 三条 dev 试跑案例验收结果（2026-12-13）
 
@@ -211,6 +212,11 @@ PYTHONPATH=. /var/lib/vulnfixloop/venv/bin/python scripts/rebuild-case-data.py \
   --specs /mnt/d/VulnFixLoopData/recovery-specs \
   --data-root /mnt/d/VulnFixLoopData/recovered-data
 
+# 公开视图隔离静态审计（冻结/批跑前的红线检查）
+PYTHONPATH=. /var/lib/vulnfixloop/venv/bin/python scripts/audit-public-view.py \
+  --data-root /mnt/d/VulnFixLoopData/data-primary \
+  --output /mnt/d/VulnFixLoopData/audit-public-view-primary.json
+
 # 冻结本次实验使用的 dev-pilot 评测子集（哈希锁定）
 PYTHONPATH=. /var/lib/vulnfixloop/venv/bin/python scripts/freeze-evaluation-set.py \
   --data-root /mnt/d/VulnFixLoopData/data-primary \
@@ -231,6 +237,6 @@ PYTHONPATH=. /var/lib/vulnfixloop/venv/bin/python scripts/freeze-evaluation-set.
 
 ### 7.3 交付清单
 
-- 代码：`vulnfixloop/`（harness、harness_g0、prepare_case、secbench_pilot、real_run、diagnosis、patching、verification、graph、artifacts、llm、tools、observability、experiment_report、harness_report、freeze_set、secbench_data/sample）；`scripts/`（WSL Docker 安装、镜像拉取/层恢复、验收、实验运行、数据盘备份、案例离线重建、评测子集冻结）；`tests/`（Linux 3.13.15 与 Windows 3.12.10 各 81 项离线测试）。
+- 代码：`vulnfixloop/`（harness、harness_g0、prepare_case、secbench_pilot、real_run、diagnosis、patching、verification、graph、artifacts、llm、tools、observability、experiment_report、harness_report、freeze_set、audit、secbench_data/sample）；`scripts/`（WSL Docker 安装、镜像拉取/层恢复、验收、实验运行、数据盘备份、案例离线重建、公开视图审计、评测子集冻结）；`tests/`（Linux 3.13.15 与 Windows 3.12.10 各 84 项离线测试）。
 - 文档：本报告、[acceptance-report.md](acceptance-report.md)（三条案例验收与资源采样汇总）、[harness-handoff.md](harness-handoff.md)（执行层交接与复现命令）。
 - 评测侧私有资产：E 盘 `E:\VulnFixLoop\data`（原始）；D 盘 `D:\VulnFixLoopData\{data-primary,runs-original,runs-b3,runs-b3large,runs-oracle,runs-combined,experiment-logs,experiment-sets,recovered-data}`（备份、实验工件、冻结清单与重建数据）。这些不含在 Git 仓库中。

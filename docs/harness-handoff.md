@@ -79,6 +79,16 @@ cd /mnt/d/SE/VulnFixLoop
 
 G0 的 gold 必须 `apply/build/repro` 全部通过，空补丁必须应用、构建成功且原 PoC 触发 sanitizer。若失败，检查对应的完整日志后排查，不计为通过。
 
+公开视图静态审计（评测侧隔离红线，可在冻结数据前对整份数据根批量执行）：
+
+```bash
+PYTHONPATH=. /var/lib/vulnfixloop/venv/bin/python scripts/audit-public-view.py \
+  --data-root /mnt/d/VulnFixLoopData/data-primary \
+  --output /mnt/d/VulnFixLoopData/audit-public-view-primary.json
+```
+
+审计内容：`case.json` 只含白名单公开字段、生成工件（case.json/observations）无 CVE 编号或修复提交链接、public 目录树无 `.git`/`gold.diff`/`oracles`、`snapshot_ref` 与全部 `observation_refs` 不越出公开案例目录。本机 3 案例审计结果：`ok=true`，0 issue（见 `D:\VulnFixLoopData\audit-public-view-*.json`）。
+
 **镜像完整性注意**：第三方 registry 镜像在下载被中断后重试时，可能出现镜像快照“文件存在但内容为 0 字节”的坏镜像（本次 njs 镜像曾出现 `/usr/local/bin/secb` 与 `/testcase/poc.js` 为 0 字节）。真实执行前必须校验关键文件非空；本次通过旧 ext4 数据盘导出的官方镜像 tar（`docker save` / `docker load`）恢复。拉取镜像后建议先做一次 `secb` 与 `/testcase` 内容检查，再运行 G0。
 
 ## 尚未验收的工作
