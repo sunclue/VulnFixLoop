@@ -9,9 +9,10 @@
 set -uo pipefail
 cd /mnt/d/SE/VulnFixLoop
 PY=/var/lib/vulnfixloop/venv/bin/python
-DATA=/mnt/e/VulnFixLoop/data
-LOGS=$DATA/private/acceptance-logs
-RUNS=/mnt/e/VulnFixLoop/runs
+DATA=${VFL_DATA_ROOT:-/mnt/e/VulnFixLoop/data}
+LOGS=${VFL_LOGS_ROOT:-$DATA/private/acceptance-logs}
+RUNS=${VFL_RUNS_ROOT:-/mnt/e/VulnFixLoop/runs}
+ORACLE=${VFL_ORACLE_ROOT:-$DATA/private/oracle-root-causes}
 MODE=${1:-all}
 CASES=(case-001 case-002 case-003)
 STAMP=$(date +%Y%m%d-%H%M%S)
@@ -51,14 +52,14 @@ run_b3() {
 
 run_oracle() {
   for case in "${CASES[@]}"; do
-    test -f "$DATA/private/oracle-root-causes/$case.json" || { echo "skip $case (oracle root cause missing)"; continue; }
+    test -f "$ORACLE/$case.json" || { echo "skip $case (oracle root cause missing)"; continue; }
     local run_id="oracle-$case-$STAMP"
     echo "== oracle $case start $(date -Is) run=$run_id =="
     "$PY" -u -m vulnfixloop.real_run \
       --public-case "$DATA/public/$case/case.json" \
       --private-meta "$DATA/private/$case/meta.json" \
       --logs-root "$LOGS" --runs-root "$RUNS" \
-      --root-cause-json "$DATA/private/oracle-root-causes/$case.json" \
+      --root-cause-json "$ORACLE/$case.json" \
       --max-attempts 3 --max-tool-calls 30 --max-duration-ms 1800000 \
       --run-id "$run_id" > "$LOGS/$run_id-console.log" 2>&1
     echo "oracle $case exit=$?"
