@@ -95,6 +95,16 @@ G0 的 gold 必须 `apply/build/repro` 全部通过，空补丁必须应用、�
 
 三条试跑入口：`wsl -d Ubuntu-22.04 -u root -- bash /mnt/d/SE/VulnFixLoop/scripts/run-harness-acceptance-wsl.sh`。详细日志在 `E:\VulnFixLoop\data\private\acceptance-logs`；运行期间不要重复启动该脚本。
 
+实验续跑（数据盘恢复后）：真实案例数据、gold、完整日志与 `runs/` 都在 E 盘数据盘，若该盘未挂载，验收与 Agent 实验会直接失败。重新连接后执行：
+
+```bash
+bash /mnt/d/SE/VulnFixLoop/scripts/run-agent-experiments-wsl.sh          # B3 全 Agent + oracle 根因注入，三案例
+bash /mnt/d/SE/VulnFixLoop/scripts/run-agent-experiments-wsl.sh b3       # 只跑 B3（自动根因）
+bash /mnt/d/SE/VulnFixLoop/scripts/run-agent-experiments-wsl.sh oracle   # 只跑 oracle 根因注入（补丁+验证闭环）
+```
+
+脚本会先检查数据目录、Docker、三个官方镜像与离线单测，再串行运行各案例，最后自动刷新 `runs/experiment-summary.md` 与 `docs/acceptance-report.md`。
+
 资源采样由 `collect_resources=True` 开启，保存 `memory.peak / memory.events` 及 `docker inspect --size`；内存是新候选容器截至该阶段的累计峰值。底层最终输入替换接口的冒烟使用原 PoC，明确不计为 held-out 变体或 R1 差分实验。
 
 编译超时默认 1200 秒，但公共案例预算默认 600000 毫秒，两者需要按真实 G0 耗时与组内口径校准；本分支未擅自修改公共预算。

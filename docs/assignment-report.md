@@ -151,6 +151,9 @@ cd /mnt/d/SE/VulnFixLoop
 # 三案例真实验收（准备+勘察+G0+R0+清理）
 wsl -d Ubuntu-22.04 -u root -- bash /mnt/d/SE/VulnFixLoop/scripts/run-harness-acceptance-wsl.sh
 
+# B3 全 Agent + oracle 根因注入实验（数据盘恢复后一条命令续跑，自动汇总）
+wsl -d Ubuntu-22.04 -u root -- bash /mnt/d/SE/VulnFixLoop/scripts/run-agent-experiments-wsl.sh
+
 # B3 全 Agent 端到端实验
 /var/lib/vulnfixloop/venv/bin/python -m vulnfixloop.real_run \
   --public-case /mnt/e/VulnFixLoop/data/public/case-001/case.json \
