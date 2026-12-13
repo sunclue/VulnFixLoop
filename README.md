@@ -168,14 +168,25 @@ Linux 或 macOS 上使用 `.venv/bin/python`。默认场景 `success`。输出�
 - **预算与工具超时**：案例级预算只限制修复循环次数（`--max-loops`，兼容 `--max-attempts`，默认 `30`），不限制工具调用次数与总执行时长。运行时间可能较长的本地工具（`list_files`、`search_code`、`read_file`、`check_patch`）均支持 `timeout` 参数，默认 `120s`，模型可按需调节。
 - **Langfuse 调试追踪（可选）**。使用 Python 3.11+ 安装 `pip install -r requirements-dev.txt`，在 `.env` 中填写 `LANGFUSE_PUBLIC_KEY`、`LANGFUSE_SECRET_KEY` 和项目对应的 `LANGFUSE_BASE_URL`。也支持旧配置 `LANGFUSE_HOST`。SDK 5.3.0 支持 Langfuse Cloud 和自托管 Langfuse 4.59.0+。
 - 运行 `python -m vulnfixloop --scenario root-conflict` 后，在 Langfuse 的 Traces 中查找 `vulnfixloop-run`，用 `run_id` 关联本地工件。每次运行记录一条 trace，包含编排阶段、子 Agent、工具和模型调用的耗时与结果摘要，并记录模型实际返回的 token 用量。默认仅上报标识、计数、状态和模型参数等结构化字段；设置 `VULNFIXLOOP_LANGFUSE_CAPTURE_CONTENT=true` 可同时上报模型提示词、回复正文以及工具输入输出。
-- 缺少密钥或可选依赖时自动降级。可设置 `VULNFIXLOOP_LANGFUSE_ENABLED=false` 关闭追踪。`runs/<run_id>/trajectory.jsonl` 始终是离线评测的数据源。
+- 缺少密钥或可选依赖时自动降级。可设置 `VULNFIXLOOP_LANGFUSE_ENABLED=false` 关闭远端追踪。`runs/<run_id>/trajectory.jsonl` 始终是离线评测的数据源。
+- **本地 Trace 持久化与离线回放（不依赖云端留存期）**：每次运行（`mock` 与 `live`）都会自动在 `runs/<run_id>/trace.json` 落盘与 Langfuse 兼容的完整嵌套调用树（开启 `VULNFIXLOOP_LANGFUSE_CAPTURE_CONTENT=true` 时同步保留提示词、模型输出和工具 IO）。使用 [trace_export.py](vulnfixloop/trace_export.py) 可将本地 `trace.json` 或线上 Langfuse 记录渲染为单文件零外链的离线交互式 HTML 回放页：
+
+```bash
+# 从本地 trace.json 生成离线 HTML 回放页（默认输出 <run-dir>/trace-viewer.html）
+.venv/bin/python -m vulnfixloop.trace_export render-html \
+  --trace-json runs/<run_id>/trace.json
+
+# 将历史 Langfuse Cloud 记录分页导出为脱敏 trace.json 并生成离线 HTML 回放页
+.venv/bin/python -m vulnfixloop.trace_export export-langfuse \
+  --run-dir runs/<run_id>
+```
 
 ## 模块结构与认领
 
 | 模块 | 文件 | 规格文档 | 接入方式 |
 | --- | --- | --- | --- |
 | 公共契约 | [contracts.py](vulnfixloop/contracts.py) | [docs/specs/README.md](docs/specs/README.md) | 全模块共享的不可变数据类（`CaseInput`、`RootCauseReport`、`PatchCandidate`、`ExecutionRecord`、`VerifyReport`、`Budget`/`Usage`） |
-| 共享基建 | [tools.py](vulnfixloop/tools.py)、[llm.py](vulnfixloop/llm.py)、[observability.py](vulnfixloop/observability.py) | [docs/specs/patching.md](docs/specs/patching.md) | 本地仓库只读工具与 `check_patch`、OpenAI 兼容客户端、可选 Langfuse 追踪 |
+| 共享基建 | [tools.py](vulnfixloop/tools.py)、[llm.py](vulnfixloop/llm.py)、[observability.py](vulnfixloop/observability.py)、[trace_export.py](vulnfixloop/trace_export.py) | [docs/specs/patching.md](docs/specs/patching.md) | 本地仓库只读工具与 `check_patch`、OpenAI 兼容客户端、可选 Langfuse 与本地 Trace 持久化及离线 HTML 回放 |
 | Harness（甲） | [harness.py](vulnfixloop/harness.py) | [docs/specs/harness.md](docs/specs/harness.md) | 提供案例公开视图和多阶段客观执行记录（`apply / build / repro / functional / variant`） |
 | Diagnosis（乙） | [diagnosis.py](vulnfixloop/diagnosis.py) | [docs/specs/diagnosis.md](docs/specs/diagnosis.md) | 定位、根因分析、函数式按需只读 subAgent，返回带 `EvidenceRef` 与版本的根因报告 |
 | Regression Test Agent | [regression.py](vulnfixloop/regression.py)、[regression_tools.py](vulnfixloop/regression_tools.py) | [docs/specs/regression.md](docs/specs/regression.md) | 公开规则准入、基础与增量规划、跨轮套件复用 |

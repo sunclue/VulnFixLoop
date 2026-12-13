@@ -2,6 +2,7 @@ from dataclasses import asdict
 import json
 import os
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 from .contracts import SCHEMA_VERSION, Usage
@@ -51,6 +52,7 @@ def save_run(
     mode: str = "mock",
     run_id: str | None = None,
     profile: str | None = None,
+    trace_payload: dict[str, Any] | None = None,
 ) -> Path:
     resolved_run_id = run_id or uuid4().hex
     run_dir = output / resolved_run_id
@@ -172,4 +174,9 @@ def save_run(
     if state.get("patch_error"):
         summary_fields["patch_error"] = state["patch_error"]
     write_json(run_dir / "summary.json", summary_fields)
+    if trace_payload is not None:
+        _atomic_write_text(
+            run_dir / "trace.json",
+            json.dumps(trace_payload, ensure_ascii=False, indent=2) + "\n",
+        )
     return run_dir

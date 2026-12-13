@@ -32,7 +32,8 @@ vulnfixloop/
 │   ├── contracts.py          # 全局不可变公共契约（SCHEMA_VERSION = 1）
 │   ├── tools.py              # 4 个共享仓库工具 + 结构化编辑转 diff + check_patch
 │   ├── llm.py                # 统一 OpenAI 兼容 HTTP 客户端（自动上报 Usage 与 Langfuse）
-│   ├── observability.py      # 零依赖 .env 加载 + 可选 LangfuseTracer（缺省降级 NoopTracer）
+│   ├── observability.py      # 零依赖 .env 加载 + LangfuseTracer / LocalTraceTracer / TeeTracer（缺省降级 NoopTracer）
+│   ├── trace_export.py       # Langfuse v2 分页导出（脱敏）与零依赖离线 HTML Trace 回放器
 │   ├── harness.py            # MockHarness + 双视图隔离 prepare_case_views + SecBenchDockerHarness
 │   ├── diagnosis.py          # mock analyze() + LLMDiagnosis（只读探索 + 函数式受限 subAgent + 四项交接门检）
 │   ├── regression.py         # 公开功能回归 Agent，按根因版本规划、按候选增补
@@ -40,7 +41,7 @@ vulnfixloop/
 │   ├── patching.py           # mock propose_patch() + LLMPatcher（独立会话 + need_files + 本地预检/去重/自修）
 │   ├── verification.py       # 规则裁判 + repro 规则分流 + 可选 SemanticReviewer
 │   ├── graph.py              # LangGraph 状态机 + Budget/Usage 扣减 + select_final_candidate
-│   ├── artifacts.py          # 原子落盘 runs/<run_id>/（summary / trajectory / root_cause / attempt-XX）
+│   ├── artifacts.py          # 原子落盘 runs/<run_id>/（summary / trajectory / trace / root_cause / attempt-XX）
 │   ├── oracle.py             # 离线变体变异、四态配对过滤、R0/R1 差分、manifest 与 V1–V4 决策门
 │   ├── eval_pipeline.py      # B0–B3 / 消融预设 PROFILES 与纯离线指标复算
 │   ├── pipeline_cli.py       # g0 / prepare-oracles / eval-final / report
@@ -74,6 +75,7 @@ vulnfixloop/
 5. **离线权威与 Langfuse 调试分离**
    - 所有实验指标必须可纯离线从 `runs/<run_id>/trajectory.jsonl`、`summary.json`、`final/verify.json` 与 `manifest.json` 复算。
    - Langfuse（`observability.py`）仅作可选开发调试追踪层；未装 `langfuse` 或未配密钥时必须静默降级为 `NoopTracer`，外部追踪异常不得中断主流程。
+   - 每次 `mock` / `live` 运行会通过 `LocalTraceTracer` / `TeeTracer` 自动将完整嵌套调用树持久化到 `runs/<run_id>/trace.json`（与 Langfuse v2 schema 兼容），不受 Langfuse Cloud 留存期影响；可通过 `python -m vulnfixloop.trace_export` 导出历史云端 Trace 或渲染单文件离线 HTML 回放器。
 
 ---
 

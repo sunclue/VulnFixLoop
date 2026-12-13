@@ -21,7 +21,7 @@ from .eval_pipeline import PROFILES
 from .graph import build_graph
 from .harness import MockHarness, SecBenchDockerHarness, verify_public_view_isolation
 from .llm import LLMConfig, OpenAICompatibleClient
-from .observability import Tracer, create_tracer
+from .observability import LangfuseSettings, Tracer, attach_local_trace, create_tracer
 from .patching import LLMPatcher, PatcherConfig, propose_patch
 from .regression import LLMRegressionAgent, RegressionConfig
 from .regression_tools import load_public_rules
@@ -262,10 +262,17 @@ def run_case(
         )
     if regression_adapters and rules is None:
         raise ValueError("回归适配器需要完整开发闭环和公开 regression.json")
-    active_tracer = tracer or create_tracer(
+    base_tracer = tracer or create_tracer(
         run_id=resolved_run_id,
         case_id=preview_case.case_id,
         metadata={"mode": "live", "profile": profile},
+    )
+    active_tracer, local_trace = attach_local_trace(
+        base_tracer,
+        run_id=resolved_run_id,
+        case_id=preview_case.case_id,
+        metadata={"mode": "live", "profile": profile},
+        capture_content=LangfuseSettings.from_env().capture_content if tracer is None else None,
     )
     active_client = client or OpenAICompatibleClient(
         LLMConfig.from_env(), tracer=active_tracer
@@ -330,6 +337,7 @@ def run_case(
         mode="live",
         run_id=resolved_run_id,
         profile=profile,
+        trace_payload=local_trace.export_trace(),
     )
     return state, run_dir
 
@@ -387,12 +395,31 @@ def main():
 
     if args.mode == "mock":
         run_id = uuid4().hex
+        mock_harness = MockHarness.from_file(FIXTURE, args.scenario)
+        mock_case_id = mock_harness.fixture["case"]["case_id"]
+        mock_meta = {"mode": "mock", "scenario": args.scenario}
+        base_tracer = create_tracer(run_id=run_id, case_id=mock_case_id, metadata=mock_meta)
+        active_tracer, local_trace = attach_local_trace(
+            base_tracer,
+            run_id=run_id,
+            case_id=mock_case_id,
+            metadata=mock_meta,
+            capture_content=LangfuseSettings.from_env().capture_content,
+        )
         state = run_demo(
             args.scenario,
             max_loops=args.max_loops,
+            tracer=active_tracer,
             run_id=run_id,
         )
-        run_dir = save_run(state, args.output, args.scenario, mode="mock", run_id=run_id)
+        run_dir = save_run(
+            state,
+            args.output,
+            args.scenario,
+            mode="mock",
+            run_id=run_id,
+            trace_payload=local_trace.export_trace(),
+        )
         print(f"mock {state['status']} {run_dir}")
         return
 
