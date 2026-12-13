@@ -120,10 +120,10 @@ curl -sS -m 5 http://127.0.0.1:3425/v1/models | head -c 300
 
 ### 3.3 配置 AgenticRepair
 
-将仓库拷贝到 WSL 原生 ext4 路径（若从 Windows 复制，先去掉旧 `.venv`）：
+从官方 GitHub 仓库直接克隆到 WSL 原生 ext4 纯 ASCII 路径（`~/agenticrepair`）：
 
 ```bash
-cp -r "/mnt/d/学习资料/学科/大三上/软件安全/project/repos/agenticrepair" ~/agenticrepair
+git clone https://github.com/agentic-ai-sec/agenticrepair.git ~/agenticrepair
 cd ~/agenticrepair
 python3 -m venv .venv
 source .venv/bin/activate
