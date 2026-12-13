@@ -67,7 +67,7 @@ def main():
                "candidate_count": selection["candidate_count"], "evaluation_frozen": selection["evaluation_frozen"]}
     (args.logs_root / "acceptance-summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     lines = ["# 甲：本机 Docker / Harness 真实验收", "",
-             f"运行环境：WSL Ubuntu 22.04，Python {platform.python_version()}，Docker Engine；镜像、containerd 和 Linux 虚拟环境位于 E 盘 ext4 文件。", "",
+             f"运行环境：WSL Ubuntu 22.04，Python {platform.python_version()}，Docker Engine；Docker/containerd 数据盘与 Linux 虚拟环境位于 D 盘 SSD 的 ext4 稀疏文件（挂载到 /var/lib/vulnfixloop），公开/私有数据与完整日志位于 E 盘。", "",
              "原始元数据、PoC、gold 和完整日志仅保存在 `E:\\VulnFixLoop\\data\\private`。本文仅汇总实测状态，不含私有输入。", "",
              "| 案例 | 项目 | G0 | R0 | 错误透传 | 清理 |", "|---|---|---|---|---|---|"]
     for row in rows:

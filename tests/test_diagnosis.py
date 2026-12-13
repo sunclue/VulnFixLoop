@@ -50,9 +50,11 @@ class DiagnosisTest(unittest.TestCase):
         self.assertEqual(self.source.read_bytes(), self.original)
 
     def test_unknown_citation(self):
-        result = self.diagnose([READ, dict(REPORT, mechanism_support=[dict(id="invented", quote="text")])])
+        gap = dict(action="gap", claim="引用不可用。", open_questions=["引用未登记，无法核对。"])
+        result = self.diagnose([READ, dict(REPORT, mechanism_support=[dict(id="invented", quote="text")]), gap])
         self.assertEqual(result.status, "needs_evidence")
         self.assertTrue(result.open_questions)
+        self.assertIn("citation_gap", self.requests[-1][-1]["content"])
 
     def test_invalid_output(self):
         result = self.diagnose([{}, {}, {}])
@@ -93,7 +95,8 @@ class DiagnosisTest(unittest.TestCase):
 
     def test_quote_outside_visible_excerpt(self):
         self.source.write_text("known = 1\n" + "x" * 18100 + "\nsecret_tail = 2\n")
-        result = self.diagnose([dict(READ, end=3), REPORT])
+        gap = dict(action="gap", claim="不可见。", open_questions=["引用的文本不在可见摘录中。"])
+        result = self.diagnose([dict(READ, end=3), REPORT, gap])
         self.assertEqual(result.status, "needs_evidence")
         self.assertEqual(result.evidence_refs[0].locator, "settings.py:1-1")
         self.assertNotIn("secret_tail", str(self.requests[-1]))
@@ -120,7 +123,10 @@ class DiagnosisTest(unittest.TestCase):
         self.assertEqual(result.open_questions, (question,))
 
     def test_targets_must_be_supported_by_mechanism(self):
-        result = self.diagnose([READ, dict(READ, start=2), dict(REPORT, edit_targets=[dict(read_id="read-2", required_change="Apply the default in the caller.")])])
+        gap = dict(action="gap", claim="目标缺少机制证据。", open_questions=["修改位置缺少直接证据。"])
+        result = self.diagnose([READ, dict(READ, start=2),
+                                dict(REPORT, edit_targets=[dict(read_id="read-2", required_change="Apply the default in the caller.")]),
+                                gap])
         self.assertEqual(result.status, "needs_evidence")
         self.assertEqual(result.usage.tool_calls, 2)
 
@@ -149,7 +155,8 @@ class DiagnosisTest(unittest.TestCase):
                                 "root_cause_conflict", (check,), ref.summary)
         draft = dict(REPORT, observation=dict(statement=ref.summary,
                      support=[dict(id=ref.evidence_id, quote=ref.summary)]))
-        result = self.diagnose([READ, draft], feedback, previous_report=first)
+        gap = dict(action="gap", claim="重复结论。", open_questions=["上一版结论重复，尚未解释冲突。"])
+        result = self.diagnose([READ, draft, gap], feedback, previous_report=first)
         self.assertEqual(result.status, "needs_evidence")
         self.assertIn("上一版", result.open_questions[0])
 
@@ -214,6 +221,22 @@ class DiagnosisTest(unittest.TestCase):
         result = self.diagnose([READ, other, draft, PASS])
         self.assertEqual(result.repair_targets, ("settings.py:1-2",))
         self.assertIn("read-2", [ref.evidence_id for ref in result.evidence_refs])
+
+    def test_multiline_quote_without_line_numbers_is_accepted(self):
+        source = {"id": "read-1", "quote": "def theme(value):\n    return value or 'system'"}
+        draft = dict(REPORT, observation=dict(statement="crash", support=[source]),
+                     mechanism_support=[source],
+                     preserve=[dict(statement="keep fallback", support=[source])])
+        result = self.diagnose([READ, draft, PASS])
+        self.assertEqual(result.status, "ready")
+
+    def test_citation_gap_gets_one_correction_round(self):
+        bad = {"id": "read-1", "quote": "completely different text"}
+        draft = dict(REPORT, mechanism_support=[bad])
+        result = self.diagnose([READ, draft, REPORT, PASS])
+        self.assertEqual(result.status, "ready")
+        self.assertTrue(any("citation_gap" in request[-1]["content"]
+                            for request in self.requests))
 
     def test_load_action_takes_first_json_object(self):
         parsed = load_action('{"action":"read","path":"settings.py","start":1,"end":2}\n'

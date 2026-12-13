@@ -249,10 +249,19 @@ class DockerHarness:
             raise ValueError("开发期禁止留出变体和 R1 输入")
         if stage == "functional" and input_path is None:
             commands = self.meta.get("functional_checks", {})
+            exit_ok = self.meta.get("functional_exit_ok", {})
             if check_id not in commands:
                 command = "echo VULNFIXLOOP_MISSING_POC; exit 66"
             else:
                 command = f"timeout {timeout_s} /bin/sh -lc {shlex.quote(commands[check_id])}"
+                # 部分 CLI 的 -h/usage 以退出码 1 结束（如 faad2）；评测配置可声明
+                # 该检查允许的退出码集合，sanitizer/崩溃仍会照常被日志扫描捕获。
+                allowed = sorted({int(code) for code in exit_ok.get(check_id, [0])})
+                if allowed and allowed != [0]:
+                    pattern = "|".join(str(code) for code in allowed)
+                    command = (
+                        f"{command}; rc=$?; case $rc in {pattern}) exit 0;; *) exit $rc;; esac"
+                    )
         else:
             poc = self.meta.get("poc_path_in_image", "")
             if not poc.startswith("/testcase/") or ".." in poc.split("/"):

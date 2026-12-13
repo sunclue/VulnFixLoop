@@ -13,6 +13,7 @@ from pathlib import Path
 
 def _config_key(summary: dict) -> tuple:
     return (
+        summary.get("diagnosis_source"),
         summary.get("model"),
         summary.get("enable_subagents"),
         summary.get("budget", {}).get("max_attempts"),
@@ -75,14 +76,15 @@ def render_markdown(rows: list[dict], stats: dict, title: str = "Agent 自动修
     lines = [f"# {title}", "",
              "本表由 `python -m vulnfixloop.experiment_report` 从 `runs/*/summary.json` 离线复算，"
              "每个案例的同一配置只取最近一次运行。", "",
-             "| 案例 | 状态 | 修复成功(含R0) | PoC 阻断 | 轮次 | 失败分类 | 模型 | subAgent | tokens(入/出) | 耗时 s |",
-             "|---|---|---|---:|---:|---|---|---|---|---:|"]
+             "| 案例 | 根因来源 | 状态 | 修复成功(含R0) | PoC 阻断 | 轮次 | 失败分类 | 模型 | subAgent | tokens(入/出) | 耗时 s |",
+             "|---|---|---|---|---:|---:|---|---|---|---|---:|"]
     for row in sorted(rows, key=lambda item: item.get("case_id", "")):
         usage = row.get("usage", {})
         mark = "通过" if row.get("resolved") else "失败"
         blocked = "是" if row.get("poc_blocked") else "否"
+        source = "Agent" if row.get("diagnosis_source", "agent") == "agent" else "注入(oracle)"
         lines.append(
-            f"| {row.get('case_id')} | {row.get('status')} | {mark} | {blocked} | {row.get('attempts')} | "
+            f"| {row.get('case_id')} | {source} | {row.get('status')} | {mark} | {blocked} | {row.get('attempts')} | "
             f"{row.get('failure_type')} | {row.get('model')} | "
             f"{'开' if row.get('enable_subagents') else '关'} | "
             f"{usage.get('prompt_tokens', 0)}/{usage.get('completion_tokens', 0)} | "

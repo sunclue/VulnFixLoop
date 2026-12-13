@@ -110,7 +110,8 @@ def prepare_image(row, case_id, data_root, logs):
                 path.unlink()
                 path.write_bytes(content)
         public = prepare_case(row, case_id, snapshot, data_root, poc_path_in_image=poc,
-                              functional_checks={"smoke-help": f"{shlex.quote(binary)} -h"})
+                              functional_checks={"smoke-help": f"{shlex.quote(binary)} -h"},
+                              functional_exit_ok={"smoke-help": [0, 1]})
         inventory = {"image": image, "base_commit_verified": actual_commit,
                      "poc_path": poc, "poc_sha256": hashlib.sha256((staging / "original-poc").read_bytes()).hexdigest(),
                      "binary": binary, "helper_path": helper_path,

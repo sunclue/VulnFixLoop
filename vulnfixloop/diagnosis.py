@@ -71,6 +71,13 @@ for schema in TOOLS:
 
 FRAME = re.compile(r"(?<![\w./\\:-])([\w.-]+(?:/[\w.-]+)*\.(?:cpp|cxx|cc|hpp|h|c|py)):(\d{1,8})(?!\d)")
 
+LINE_NUMBER_PREFIX = re.compile(r"(?m)^\s*\d+: ?")
+
+
+def without_line_numbers(text: str) -> str:
+    """去掉 read_file 输出的行号前缀；行号只是工具格式，不属于源码内容。"""
+    return LINE_NUMBER_PREFIX.sub("", text)
+
 
 def load_action(text: str) -> dict:
     """Parse one JSON action, tolerating trailing/concatenated output.
@@ -100,6 +107,10 @@ class EvidenceGap(Exception):
     pass
 
 
+class CitationGap(EvidenceGap):
+    """证据引用可修复（未登记、引用文字不可见或目标与证据不一致）。"""
+
+
 class Analysis:
     def __init__(self, case, feedback, budget, client):
         self.case = case
@@ -119,6 +130,7 @@ class Analysis:
         self.cache_hits = 0
         self.model_calls = 0
         self.review_retries = 0
+        self.citation_retries = 0
         self.accepted_refs = 0
         for ref in case.observation_refs:
             self.refs[ref.evidence_id] = ref
@@ -323,33 +335,35 @@ class Analysis:
 
     def validate_support(self, citations):
         if not citations:
-            raise EvidenceGap("判断缺少对应证据。")
+            raise CitationGap("判断缺少对应证据。")
         for citation in citations:
             key = citation["id"]
             if key not in self.refs:
-                raise EvidenceGap("引用未登记：" + key)
+                raise CitationGap("引用未登记：" + key)
             excerpt = self.excerpts.get(key, self.refs[key].summary)
-            if citation["quote"] not in excerpt:
-                raise EvidenceGap("引用文字没有出现在可见材料中：" + key)
+            quote = citation["quote"]
+            if quote in excerpt or quote.strip() in without_line_numbers(excerpt):
+                continue
+            raise CitationGap("引用文字没有出现在可见材料中：" + key)
 
     def report(self, answer, version, previous):
         questions = tuple(answer["open_questions"])
         if answer["status"] == "needs_evidence":
             if not questions:
-                raise EvidenceGap("请明确阻碍判断的证据缺口。")
+                raise CitationGap("请明确阻碍判断的证据缺口。")
             return RootCauseReport(self.case.case_id, self.case.base_commit, version,
                                    "needs_evidence", answer["claim"], tuple(self.refs.values()),
                                    (), (), tuple(answer["alternatives"]), questions, self.usage())
 
         targets = [item["read_id"] for item in answer["edit_targets"]]
         if not targets or any(key not in self.excerpts for key in targets):
-            raise EvidenceGap("修改目标必须指向本轮实际读到的源码。")
+            raise CitationGap("修改目标必须指向本轮实际读到的源码。")
         mechanism = answer["mechanism_support"]
         self.validate_support(mechanism)
         if not set(targets) <= {citation["id"] for citation in mechanism}:
-            raise EvidenceGap("根因解释缺少修改位置上的直接证据。")
+            raise CitationGap("根因解释缺少修改位置上的直接证据。")
         if not answer["preserve"]:
-            raise EvidenceGap("缺少需要保留的合法行为。")
+            raise CitationGap("缺少需要保留的合法行为。")
 
         citations = list(mechanism)
         for item in [answer["observation"], *answer["preserve"]]:
@@ -357,9 +371,9 @@ class Analysis:
             citations.extend(item["support"])
         ids = list(dict.fromkeys(c["id"] for c in citations))
         if self.feedback_ids and not set(ids).intersection(self.feedback_ids):
-            raise EvidenceGap("新版解释没有引用失败检查的证据。")
+            raise CitationGap("新版解释没有引用失败检查的证据。")
         if previous and answer["claim"].strip() == previous.claim.strip():
-            raise EvidenceGap("新版解释重复了上一版结论，尚未解释冲突。")
+            raise CitationGap("新版解释重复了上一版结论，尚未解释冲突。")
 
         # A valid location or verbatim quote alone cannot establish semantic support.
         packet = {
@@ -384,7 +398,7 @@ class Analysis:
             raise ReviewGap("；".join(gaps))
         approved = set(review["necessary_edit_ids"])
         if not approved or not approved.issubset(targets):
-            raise EvidenceGap("复核未确认有效的必要修改位置。")
+            raise CitationGap("复核未确认有效的必要修改位置。")
         targets = [key for key in targets if key in approved]
         self.accepted_refs = len(ids)
         return RootCauseReport(self.case.case_id, self.case.base_commit, version, "ready",
@@ -427,23 +441,38 @@ def analyze(case: CaseInput, feedback: VerifyReport | None, version: int, budget
             "feedback": feedback.detail if feedback else None,
         }, enable_subagents=enable_subagents, history=history)
         try:
-            return run.report(answer, version, previous_report)
-        except ReviewGap as gap:
+            try:
+                return run.report(answer, version, previous_report)
+            except ReviewGap as gap:
+                if run.calls >= budget.max_tool_calls:
+                    raise
+                run.check_time()
+                run.review_retries += 1
+                known = set(run.excerpts)
+                revision = run.session({"review_gap": str(gap),
+                                        "task": "One follow-up round. Read evidence addressing this gap "
+                                                "and cite it, or explain what is unavailable."},
+                                       history=history)
+                if revision["status"] == "ready":
+                    groups = [revision["mechanism_support"], revision["observation"]["support"]]
+                    groups.extend(item["support"] for item in revision["preserve"])
+                    cited = {c["id"] for group in groups for c in group}
+                    if not cited.intersection(run.excerpts.keys() - known):
+                        raise EvidenceGap(str(gap))
+                return run.report(revision, version, previous_report)
+        except CitationGap as gap:
+            # 引用文字/目标不一致属于可修复的格式问题：给一次定向校正机会，
+            # 避免因一次性引用偏差把整轮分析判为证据不足。
             if run.calls >= budget.max_tool_calls:
                 raise
             run.check_time()
-            run.review_retries += 1
-            known = set(run.excerpts)
-            revision = run.session({"review_gap": str(gap),
-                                    "task": "One follow-up round. Read evidence addressing this gap "
-                                            "and cite it, or explain what is unavailable."},
-                                   history=history)
-            if revision["status"] == "ready":
-                groups = [revision["mechanism_support"], revision["observation"]["support"]]
-                groups.extend(item["support"] for item in revision["preserve"])
-                cited = {c["id"] for group in groups for c in group}
-                if not cited.intersection(run.excerpts.keys() - known):
-                    raise EvidenceGap(str(gap))
+            run.citation_retries += 1
+            revision = run.session({
+                "citation_gap": str(gap),
+                "task": "One correction round. Re-read the cited excerpts if needed, quote visible "
+                        "text verbatim (line-number prefixes are optional), and report again; "
+                        "explain the gap only if the evidence is genuinely unavailable.",
+            }, history=history)
             return run.report(revision, version, previous_report)
     except (EvidenceGap, ReviewGap) as exc:
         return RootCauseReport(case.case_id, case.base_commit, version, "needs_evidence",
@@ -453,4 +482,5 @@ def analyze(case: CaseInput, feedback: VerifyReport | None, version: int, budget
         with client.tracer.span("diagnosis.metrics", {"case_id": case.case_id, "version": version}) as span:
             span.set_output({"model_calls": run.model_calls, "format_retries": run.format_retries,
                              "cached_queries": run.cache_hits, "source_excerpts": len(run.excerpts),
-                             "accepted_citations": run.accepted_refs, "review_followups": run.review_retries, **asdict(run.usage())})
+                             "accepted_citations": run.accepted_refs, "review_followups": run.review_retries,
+                             "citation_followups": run.citation_retries, **asdict(run.usage())})

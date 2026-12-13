@@ -36,7 +36,8 @@ def _normalize_patch(patch: str) -> str:
 
 def prepare_case(metadata: dict, case_id: str, snapshot: Path, data_root: Path,
                  *, poc_path_in_image: str, baseline_reproduced: bool | None = None,
-                 functional_checks: dict[str, str] | None = None) -> Path:
+                 functional_checks: dict[str, str] | None = None,
+                 functional_exit_ok: dict[str, list[int]] | None = None) -> Path:
     _identifier(case_id)
     if re.search(r"CVE-\d{4}-\d+", case_id, re.I):
         raise ValueError("case_id 必须脱敏")
@@ -75,7 +76,8 @@ def prepare_case(metadata: dict, case_id: str, snapshot: Path, data_root: Path,
     (public / "case.json").write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     meta = {key: value for key, value in metadata.items() if key != "patch"}
     meta.update(image_tag=f"hwiwonlee/secb.eval.x86_64.{metadata['instance_id']}:patch",
-                poc_path_in_image=poc_path_in_image, functional_checks=functional_checks or {})
+                poc_path_in_image=poc_path_in_image, functional_checks=functional_checks or {},
+                functional_exit_ok=functional_exit_ok or {})
     (private / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
     (private / "gold.diff").write_text(gold, encoding="utf-8")
     return public / "case.json"

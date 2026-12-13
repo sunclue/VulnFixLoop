@@ -5,7 +5,7 @@
 ## 本地布局
 
 - 仓库：`D:\SE\VulnFixLoop`，分支 `codex/harness-a`。
-- 大文件目录：`E:\VulnFixLoop\data\public`、`data\private`、`logs`（公开/私有数据与完整日志）。
+- 大文件目录：`E:\VulnFixLoop\data\public`、`data\private`、`logs`（公开/私有数据与完整日志）。E 盘为 USB 3.1 移动硬盘，运行真实案例前必须确认该盘已连接并挂载（`/mnt/e/VulnFixLoop` 可读）；若盘符丢失，先恢复硬件连接再运行验收，Harness 不会回退到系统盘存放案例数据。
 - Docker 数据盘：`D:\VulnFixLoopData\docker-data.ext4`（256 GiB 逻辑容量、NTFS 稀疏文件，实际占用约 28 GiB），挂载到 WSL 的 `/var/lib/vulnfixloop`。原先放在 E 盘 USB 机械硬盘上实测直接写只有约 6 MB/s，镜像解包与 `docker commit` 慢到不可用；迁移到 D 盘 NVMe SSD 后写约 85–99 MB/s。Docker 与 containerd 分别写入 `/var/lib/vulnfixloop/docker`、`/var/lib/vulnfixloop/containerd`，启动服务依赖该挂载（`RequiresMountsFor=/var/lib/vulnfixloop`，fstab 为 `noauto`，由 systemd 按需挂载）。
 - Windows 离线测试环境：`E:\VulnFixLoop\.venv-win`，pip 缓存也在 E 盘。
 - 对应 WSL 路径：`/mnt/e/VulnFixLoop/...`。Windows 虚拟环境不能直接在 WSL 使用；Linux 端虚拟环境在 `/var/lib/vulnfixloop/venv`，随 Docker 数据盘一起位于 ext4 镜像内。
@@ -83,7 +83,13 @@ G0 的 gold 必须 `apply/build/repro` 全部通过，空补丁必须应用、�
 
 ## 尚未验收的工作
 
-case-001 已完整通过；case-002（mruby）与 case-003（faad2）的镜像拉取、案例准备与 G0/R0 验收仍在进行，三者全部通过后才更新候选清单的 `harness_acceptance_status`。`evaluation_frozen` 仍为 `false`：当前只有 dev 试跑案例通过验收，正式 30 条评测集尚未冻结。
+三条 dev 试跑案例（case-001 njs、case-002 mruby、case-003 faad2）已全部通过真实 Harness 验收：G0 通过、R0 冒烟通过、gold/empty 验证正确、无残留容器；汇总见 [acceptance-report.md](acceptance-report.md)，候选清单中这三条的 `g0_status` 与 `harness_acceptance_status` 已更新为 `passed`。`evaluation_frozen` 仍为 `false`：当前只有 dev 试跑案例通过验收，正式 30 条评测集尚未冻结。
+
+试跑中遇到并已在代码/配置侧处理的三条数据集差异：
+
+1. **mruby 的官方 `patch` 字段是空的 merge 提交信息**（224 字节，只有 commit 头没有 diff），直接 `git apply` 必然 `unrecognized input`。已从镜像内 Git 历史按 `git diff <base_commit> <fix_merge_commit>` 重建参考补丁，仍只保存在 `private/case-002/gold.diff`，并做过 `git apply --check` 验证。
+2. **faad2 的 helper `repro()` 同时出现真实 PoC 与占位符** `/testcase/poc_file`。`secbench_pilot` 现在对候选路径逐个执行 `test -f`，只接受镜像内实际存在的 PoC。
+3. **部分 CLI 的 `-h` 以退出码 1 结束**（faad2）。私有 meta 增加 `functional_exit_ok`（如 `{"smoke-help": [0, 1]}`），Harness 在功能检查中仅把声明的退出码归一为通过；sanitizer 与崩溃退出码仍按原逻辑判定。
 
 新增 `secbench_data` 从 HF 下载固定 revision 的官方 JSONL，`secbench_sample` 生成固定种子的 50 条候选池（5 项目各 10 条，计划 30 条评测、20 条备用），`secbench_pilot` 负责真实勘察、核实 HEAD、导出 Git 快照、G0 与错误透传验收，`harness_report` 汇总真实记录。候选只有逐案验收后才可进入最终冻结集，当前清单仍明确 `evaluation_frozen=false`。
 

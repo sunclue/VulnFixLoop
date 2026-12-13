@@ -239,6 +239,17 @@ class HarnessTest(unittest.TestCase):
             prepare_case(self.meta, "case-001", self.root / "source", self.root / "data",
                          poc_path_in_image="/testcase/poc")
 
+    def test_functional_usage_exit_code_is_configurable(self):
+        runner = FakeDocker()
+        harness = self.harness(runner)
+        harness.meta["functional_checks"] = {"smoke-help": "demo -h"}
+        harness.meta["functional_exit_ok"] = {"smoke-help": [0, 1]}
+        case, candidate = self.candidate(harness)
+        harness.check_candidate(case, candidate, 1)
+        functional = [call for call in runner.calls if "demo -h" in " ".join(call)]
+        self.assertTrue(functional)
+        self.assertIn("case $rc in 0|1)", functional[-1][-1])
+
     def test_format_patch_preamble_is_stripped(self):
         patch = (
             "From 0123456789abcdef Mon Sep 17 00:00:00 2001\n"

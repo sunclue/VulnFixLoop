@@ -12,7 +12,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from .artifacts import save_run
-from .contracts import Budget
+from .contracts import Budget, EvidenceRef, RootCauseReport
 from .diagnosis import analyze
 from .graph import build_graph
 from .harness import DockerHarness
@@ -20,6 +20,22 @@ from .llm import LLMConfig, OpenAICompatibleClient
 from .observability import create_tracer
 from .patching import LLMPatcher
 from .verification import verify_candidate
+
+
+def load_root_cause(path: Path) -> RootCauseReport:
+    raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    return RootCauseReport(
+        case_id=raw["case_id"],
+        base_commit=raw["base_commit"],
+        version=int(raw.get("version", 1)),
+        status=raw["status"],
+        claim=raw["claim"],
+        evidence_refs=tuple(EvidenceRef(**item) for item in raw.get("evidence_refs", [])),
+        repair_targets=tuple(raw.get("repair_targets", [])),
+        preserve=tuple(raw.get("preserve", [])),
+        alternatives=tuple(raw.get("alternatives", [])),
+        open_questions=tuple(raw.get("open_questions", [])),
+    )
 
 
 def run_real_case(
@@ -38,6 +54,7 @@ def run_real_case(
     commit_timeout_s: int = 900,
     model: str | None = None,
     temperature: float | None = None,
+    root_cause: RootCauseReport | None = None,
     tracer=None,
 ):
     public_case = Path(public_case)
@@ -66,6 +83,10 @@ def run_real_case(
     patcher = LLMPatcher(client, tracer=active_tracer)
 
     def analyze_bound(case, feedback, version, budget, *, previous_report=None):
+        if root_cause is not None:
+            # 消融/上界实验：注入离线根因（oracle），只让补丁+验证闭环真实执行。
+            return replace(root_cause, case_id=case.case_id,
+                           base_commit=case.base_commit, version=version)
         # 给根因分析单独设工具/时长上限，保证补丁阶段仍有预算可读源码与自检。
         capped = Budget(
             max_attempts=budget.max_attempts,
@@ -123,6 +144,7 @@ def run_real_case(
         "security_verdict": verify.security_verdict if verify else "inconclusive",
         "regression_status": verify.regression_status if verify else "inconclusive",
         "analysis_versions": len(state["analyses"]),
+        "diagnosis_source": "provided" if root_cause is not None else "agent",
         "budget": asdict(budget),
         "usage": asdict(state["usage"]),
         "model": config.model,
@@ -152,9 +174,12 @@ def main():
                         help="关闭根因分析中的按需只读 subAgent（消融实验）")
     parser.add_argument("--diagnosis-tool-cap", type=int, default=32,
                         help="根因分析单独的工具调用上限（避免吃光补丁阶段预算）")
+    parser.add_argument("--root-cause-json", type=Path,
+                        help="注入离线根因报告（oracle 上界实验：只真实执行补丁+验证闭环）")
     args = parser.parse_args()
     if args.max_attempts < 1 or args.max_tool_calls < 1 or args.max_duration_ms < 1:
         parser.error("预算参数必须全部大于零")
+    root_cause = load_root_cause(args.root_cause_json) if args.root_cause_json else None
     _, run_dir, summary = run_real_case(
         args.public_case,
         args.private_meta,
@@ -170,6 +195,7 @@ def main():
         commit_timeout_s=args.commit_timeout_s,
         model=args.model,
         temperature=args.temperature,
+        root_cause=root_cause,
     )
     print(json.dumps({"run_dir": str(run_dir), **summary}, ensure_ascii=False))
 
