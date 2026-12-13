@@ -1,8 +1,6 @@
 # 甲：本机 Docker / Harness 真实验收
 
-运行环境：WSL Ubuntu 22.04，Python 3.13.15，Docker Engine；Docker/containerd 数据盘与 Linux 虚拟环境位于 D 盘 SSD 的 ext4 稀疏文件（挂载到 `/var/lib/vulnfixloop`），公开/私有数据与完整日志位于 E 盘数据盘。
-
-> 说明：本文件由 `python -m vulnfixloop.harness_report` 在 2026-12-13 数据盘断开前生成；原始验收日志与 `report.json` 位于 `E:\VulnFixLoop\data\private\acceptance-logs`，数据盘重新连接后可直接回溯。
+运行环境：WSL Ubuntu 22.04，Python 3.13.15，Docker Engine；Docker/containerd 数据盘与 Linux 虚拟环境位于 D 盘 SSD 的 ext4 稀疏文件（挂载到 /var/lib/vulnfixloop），公开/私有数据与完整日志位于 E 盘。
 
 原始元数据、PoC、gold 和完整日志仅保存在 `E:\VulnFixLoop\data\private`。本文仅汇总实测状态，不含私有输入。
 

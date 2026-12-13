@@ -11,6 +11,7 @@ cd /mnt/d/SE/VulnFixLoop
 PY=/var/lib/vulnfixloop/venv/bin/python
 DATA=${VFL_DATA_ROOT:-/mnt/e/VulnFixLoop/data}
 LOGS=${VFL_LOGS_ROOT:-$DATA/private/acceptance-logs}
+ACCEPT=${VFL_ACCEPTANCE_LOGS:-$DATA/private/acceptance-logs}
 RUNS=${VFL_RUNS_ROOT:-/mnt/e/VulnFixLoop/runs}
 ORACLE=${VFL_ORACLE_ROOT:-$DATA/private/oracle-root-causes}
 MODE=${1:-all}
@@ -77,11 +78,13 @@ esac
 echo "== aggregate experiment results =="
 "$PY" -m vulnfixloop.experiment_report --runs-root "$RUNS" \
   || echo "experiment_report failed (inspect runs manually)"
-echo "== refresh acceptance summary (if new acceptance logs exist) =="
-if test -f "$DATA/private/candidate-selection.json"; then
-  "$PY" -m vulnfixloop.harness_report --logs-root "$LOGS" \
+echo "== refresh acceptance summary (if acceptance logs exist) =="
+if test -d "$ACCEPT" && test -f "$DATA/private/candidate-selection.json"; then
+  "$PY" -m vulnfixloop.harness_report --logs-root "$ACCEPT" \
     --selection "$DATA/private/candidate-selection.json" \
     --output /mnt/d/SE/VulnFixLoop/docs/acceptance-report.md \
     || echo "harness_report failed"
+else
+  echo "skip acceptance summary (no acceptance logs at $ACCEPT)"
 fi
 echo "DONE $(date -Is)"

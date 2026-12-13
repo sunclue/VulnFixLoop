@@ -43,6 +43,28 @@ class ExperimentReportTest(unittest.TestCase):
             write_summary(root, "mock-run", mode="mock")
             self.assertEqual(collect(root), [])
 
+    def test_experiment_log_is_authoritative(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            # summary.json alone has no resolved/poc_blocked fields; the append-only
+            # log written by real_run carries them and must win.
+            write_summary(root, "run-old", resolved=False, status="budget_exhausted")
+            rows = [{
+                "run_id": "b3-run", "case_id": "case-001", "mode": "real",
+                "status": "passed", "resolved": True, "poc_blocked": True,
+                "attempts": 1, "failure_type": "none", "model": "m",
+                "enable_subagents": True, "diagnosis_source": "agent",
+                "budget": {"max_attempts": 3, "max_tool_calls": 60},
+                "usage": {"prompt_tokens": 7, "completion_tokens": 3, "duration_ms": 100},
+            }]
+            (root / "experiment-log.jsonl").write_text(
+                "\n".join(json.dumps(row) for row in rows) + "\n", encoding="utf-8")
+            collected = collect(root)
+            self.assertEqual([row["run_id"] for row in collected], ["b3-run"])
+            stats = summarize(collected)
+            self.assertEqual(stats["resolved"], 1)
+            self.assertEqual(stats["poc_blocked"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -21,9 +21,9 @@ def _config_key(summary: dict) -> tuple:
     )
 
 
-def collect(runs_root: Path, *, latest_per_case: bool = True) -> list[dict]:
+def _fallback_rows(runs_root: Path) -> list[dict]:
     rows = []
-    paths = sorted(Path(runs_root).glob("*/summary.json"),
+    paths = sorted(runs_root.glob("*/summary.json"),
                    key=lambda p: (p.stat().st_mtime_ns, str(p)))
     for path in paths:
         try:
@@ -32,7 +32,36 @@ def collect(runs_root: Path, *, latest_per_case: bool = True) -> list[dict]:
             continue
         if summary.get("mode") != "real":
             continue
-        rows.append({**summary, "summary_path": str(path)})
+        rows.append({
+            **summary,
+            "resolved": bool(summary.get("resolved", summary.get("status") == "passed")),
+            "poc_blocked": bool(summary.get("poc_blocked", False)),
+            "failure_type": summary.get("failure_type"),
+            "diagnosis_source": summary.get("diagnosis_source", "agent"),
+            "summary_path": str(path),
+        })
+    return rows
+
+
+def collect(runs_root: Path, *, latest_per_case: bool = True) -> list[dict]:
+    """Read the append-only experiment log (authoritative), then deduplicate."""
+    runs_root = Path(runs_root)
+    log_path = runs_root / "experiment-log.jsonl"
+    rows = []
+    if log_path.exists():
+        for line in log_path.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if row.get("mode") != "real":
+                continue
+            rows.append(dict(row))
+    if not rows:
+        rows = _fallback_rows(runs_root)
     if not latest_per_case:
         return rows
     latest = {}
