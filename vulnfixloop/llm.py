@@ -105,13 +105,18 @@ class OpenAICompatibleClient:
             "Content-Type": "application/json",
         }
 
+        generation_input: Any = (
+            list(messages)
+            if self.tracer.capture_content
+            else {
+                "message_count": len(payload["messages"]),
+                "structured_response_requested": response_format is not None,
+            }
+        )
         with self.tracer.generation(
             name=name,
             model=target_model,
-            input_data={
-                "message_count": len(payload["messages"]),
-                "structured_response_requested": response_format is not None,
-            },
+            input_data=generation_input,
             metadata=metadata,
             model_parameters={
                 key: payload[key]
@@ -148,6 +153,8 @@ class OpenAICompatibleClient:
                 usage_details["total"] = usage.prompt_tokens + usage.completion_tokens
             generation.usage_details = usage_details or None
             generation.set_output(
-                {"response_chars": len(content) if isinstance(content, str) else None}
+                content
+                if self.tracer.capture_content
+                else {"response_chars": len(content) if isinstance(content, str) else None}
             )
         return LLMResponse(content=content, model=resolved_model, usage=usage, raw=raw)

@@ -37,9 +37,11 @@ class ExperimentProfile:
     enable_dev_tests: bool
     enable_dev_repro: bool
     enable_reviewer: bool
-    max_attempts: int
-    max_tool_calls: int = 15
-    max_duration_ms: int = 600_000
+    max_loops: int
+
+    @property
+    def max_attempts(self) -> int:
+        return self.max_loops
 
 
 PROFILES: dict[str, ExperimentProfile] = {
@@ -51,7 +53,7 @@ PROFILES: dict[str, ExperimentProfile] = {
         enable_dev_tests=False,
         enable_dev_repro=False,
         enable_reviewer=False,
-        max_attempts=1,
+        max_loops=1,
     ),
     "b1": ExperimentProfile(
         name="b1",
@@ -61,7 +63,7 @@ PROFILES: dict[str, ExperimentProfile] = {
         enable_dev_tests=False,
         enable_dev_repro=False,
         enable_reviewer=False,
-        max_attempts=1,
+        max_loops=1,
     ),
     "b2": ExperimentProfile(
         name="b2",
@@ -71,7 +73,7 @@ PROFILES: dict[str, ExperimentProfile] = {
         enable_dev_tests=True,
         enable_dev_repro=False,
         enable_reviewer=False,
-        max_attempts=3,
+        max_loops=30,
     ),
     "b3": ExperimentProfile(
         name="b3",
@@ -81,7 +83,7 @@ PROFILES: dict[str, ExperimentProfile] = {
         enable_dev_tests=True,
         enable_dev_repro=True,
         enable_reviewer=True,
-        max_attempts=3,
+        max_loops=30,
     ),
     "b3-no-subagent": ExperimentProfile(
         name="b3-no-subagent",
@@ -91,7 +93,7 @@ PROFILES: dict[str, ExperimentProfile] = {
         enable_dev_tests=True,
         enable_dev_repro=True,
         enable_reviewer=True,
-        max_attempts=3,
+        max_loops=30,
     ),
     "b3-no-reviewer": ExperimentProfile(
         name="b3-no-reviewer",
@@ -101,7 +103,7 @@ PROFILES: dict[str, ExperimentProfile] = {
         enable_dev_tests=True,
         enable_dev_repro=True,
         enable_reviewer=False,
-        max_attempts=3,
+        max_loops=30,
     ),
 }
 

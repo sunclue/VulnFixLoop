@@ -1,4 +1,6 @@
-from dataclasses import dataclass, replace
+from collections import Counter
+from dataclasses import asdict, dataclass, replace
+from hashlib import sha256
 import json
 import re
 from time import perf_counter
@@ -11,7 +13,9 @@ from .contracts import (
     ExecutionRecord,
     FailureType,
     PatchCandidate,
+    RegressionCoverage,
     RegressionStatus,
+    RegressionTestSuite,
     RootCauseReport,
     SecurityVerdict,
     Usage,
@@ -234,13 +238,15 @@ class SemanticReviewer:
                     summary=detail,
                     degraded=True,
                 )
-            span.set_output(
-                {
-                    "comment_count": len(result.comments),
-                    "categories": [comment.category for comment in result.comments],
-                    "degraded": result.degraded,
-                }
-            )
+            span_output: dict[str, Any] = {
+                "comment_count": len(result.comments),
+                "categories": [comment.category for comment in result.comments],
+                "degraded": result.degraded,
+            }
+            if self.tracer.capture_content:
+                span_output["summary"] = result.summary
+                span_output["comments"] = [asdict(comment) for comment in result.comments]
+            span.set_output(span_output)
             return result
 
 
@@ -312,6 +318,48 @@ def _matches_repair_targets(detail: str, root_cause: RootCauseReport | None) -> 
     return False
 
 
+def _assess_regression(
+    records: tuple[ExecutionRecord, ...], suite: RegressionTestSuite,
+) -> tuple[tuple[ExecutionRecord, ...], RegressionCoverage]:
+    planned = set(suite.planned_ids)
+    counts = Counter(record.check_id for record in records if record.stage == "functional")
+    tests = {test.test_id: test for test in suite.tests}
+    unique = {key for key in planned if counts[key] == 1}
+    judged = []
+    passed = 0
+    for record in records:
+        if record.stage == "functional":
+            test = tests.get(record.check_id)
+            if record.check_id not in unique:
+                record = replace(record, status="error", reason_code="missing_observation",
+                                 detail="功能检查 ID 重复或未在计划中")
+            elif test and test.expected_stdout is not None and record.status == "ok":
+                expected = sha256(test.expected_stdout.encode()).hexdigest()
+                if not record.stdout_sha256:
+                    record = replace(record, status="error", reason_code="missing_observation",
+                                     detail="缺少功能检查标准输出摘要")
+                elif expected != record.stdout_sha256:
+                    record = replace(
+                        record, status="error", reason_code="test_failed",
+                        detail=f"{test.adapter_id}({test.input_value!r}) 预期 stdout "
+                               f"{test.expected_stdout[:256]!r}，实际记录 {record.detail}",
+                    )
+            passed += execution_result(record) == "pass"
+        judged.append(record)
+    uncovered = suite.uncovered_requirements
+    required = len(suite.requirements)
+    coverage = RegressionCoverage(
+        suite.suite_id, suite.suite_version, suite.planned_ids,
+        tuple(sorted(planned - counts.keys())),
+        tuple(sorted(key for key, count in counts.items() if count > 1)),
+        tuple(sorted(counts.keys() - planned)), uncovered,
+        (required - len(uncovered)) / required if required else None,
+        len(unique) / len(planned) if planned else None,
+        passed / len(unique) if unique else None,
+    )
+    return tuple(judged), coverage
+
+
 def verify_candidate(
     candidate: PatchCandidate,
     records: tuple[ExecutionRecord, ...],
@@ -322,6 +370,7 @@ def verify_candidate(
     reviewer_dispute: bool = False,
     enable_reviewer: bool = False,
     reviewer: SemanticReviewer | None = None,
+    regression_suite: RegressionTestSuite | None = None,
 ) -> VerifyReport:
     if not records:
         raise ValueError("执行记录为空")
@@ -331,6 +380,13 @@ def verify_candidate(
         if record.patch_id != candidate.patch_id:
             raise ValueError("执行记录与候选补丁不匹配")
 
+    coverage = None
+    if regression_suite:
+        if scope != "development" or (
+            regression_suite.case_id, regression_suite.base_commit, regression_suite.root_cause_version
+        ) != (candidate.case_id, candidate.base_commit, candidate.root_cause_version):
+            raise ValueError("开发期回归套件与验证范围或候选不匹配")
+        records, coverage = _assess_regression(records, regression_suite)
     checks = tuple(_record_to_check(idx, rec) for idx, rec in enumerate(records, start=1))
 
     infra_record = next(
@@ -338,15 +394,21 @@ def verify_candidate(
         None,
     )
     if infra_record is not None:
+        security: SecurityVerdict = "inconclusive"
+        if coverage and infra_record.stage == "functional":
+            repro = [record for record in records if record.stage == "repro"]
+            if repro and all(execution_result(record) != "inconclusive" for record in repro):
+                security = "blocked" if all(record.status == "ok" for record in repro) else "repro"
         return VerifyReport(
             case_id=candidate.case_id,
             patch_id=candidate.patch_id,
             scope=scope,
-            security_verdict="inconclusive",
+            security_verdict=security,
             regression_status="inconclusive",
             failure_type="infra_error",
             checks=checks,
             detail=infra_record.detail,
+            regression_coverage=coverage,
         )
 
     build_or_apply_fail = next(
@@ -363,6 +425,7 @@ def verify_candidate(
             failure_type="candidate_failed",
             checks=checks,
             detail=build_or_apply_fail.detail,
+            regression_coverage=coverage,
         )
 
     security_records = tuple(rec for rec in records if rec.stage in ("repro", "variant"))
@@ -380,6 +443,8 @@ def verify_candidate(
         regression_status = "inconclusive"
     elif any(rec.status != "ok" for rec in functional_records):
         regression_status = "fail"
+    elif coverage and (coverage.uncovered or coverage.missing):
+        regression_status = "inconclusive"
     else:
         regression_status = "pass"
 
@@ -409,7 +474,10 @@ def verify_candidate(
         detail = "缺少有效的安全验证执行记录。"
     else:
         failure_type = "none"
-        detail = records[-1].detail
+        detail = (
+            "必测行为未覆盖或计划检查未执行"
+            if coverage and regression_status == "inconclusive" else records[-1].detail
+        )
 
     review_result = None
     if enable_reviewer and reviewer is not None and failure_type != "infra_error":
@@ -462,4 +530,5 @@ def verify_candidate(
             "skipped" if review_result is None else "degraded" if review_result.degraded else "completed"
         ),
         reviewer_usage=review_result.usage if review_result is not None else Usage(),
+        regression_coverage=coverage,
     )

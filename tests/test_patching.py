@@ -399,7 +399,7 @@ class LLMPatcherTest(unittest.TestCase):
                 fake_check,
                 verify_candidate,
             )
-            state = graph.invoke({"budget": Budget(max_attempts=3, max_tool_calls=15)})
+            state = graph.invoke({"budget": Budget(max_loops=3)})
 
             self.assertEqual(state["status"], "passed")
             self.assertEqual(len(state["rounds"]), 2)
@@ -409,6 +409,50 @@ class LLMPatcherTest(unittest.TestCase):
             self.assertEqual(len(recorded[1]), 2)
             self.assertIn("allow-zero", recorded[1][1]["content"])
             self.assertNotIn("n <= 0", recorded[1][1]["content"])
+
+    def test_model_can_adjust_need_files_and_check_patch_timeout(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            commit = _create_c_git_repo(root)
+            case, rc = _sample_case_and_rc(root, commit)
+            tracer = MemoryTracer(capture_content=True)
+
+            ask_more = json.dumps(
+                {
+                    "need_files": [
+                        {"path": "include/parser.h", "start_line": 1, "end_line": 20, "timeout": 240}
+                    ]
+                }
+            )
+            submit_edits = json.dumps(
+                {
+                    "rationale": "检查上界并调整本地校验超时",
+                    "check_timeout": 180,
+                    "edits": [
+                        {
+                            "file": "src/parser.c",
+                            "old_block": "    if (n < 0) {\n        return -1;\n    }\n",
+                            "new_block": (
+                                "    if (n < 0 || n > MAX_ITEMS) {\n"
+                                "        return -1;\n"
+                                "    }\n"
+                            ),
+                        }
+                    ],
+                },
+                ensure_ascii=False,
+            )
+
+            patcher = LLMPatcher(_make_fake_client([ask_more, submit_edits], tracer=tracer), tracer=tracer)
+            candidate = patcher(case, rc, (), Budget())
+            self.assertIn("MAX_ITEMS", candidate.diff)
+
+            read_spans = [e for e in tracer.events if e["name"] == "tool.read_file"]
+            self.assertTrue(any(e["input"].get("timeout") == 240.0 for e in read_spans))
+            check_spans = [e for e in tracer.events if e["name"] == "tool.check_patch"]
+            self.assertEqual(len(check_spans), 1)
+            self.assertEqual(check_spans[0]["input"]["timeout"], 180.0)
+            self.assertIn("MAX_ITEMS", check_spans[0]["input"]["diff"])
 
 
 if __name__ == "__main__":

@@ -72,6 +72,24 @@ def save_run(
     if state["analyses"]:
         write_json(run_dir / "root_cause.json", asdict(state["analyses"][-1]))
 
+    plans = state.get("regression_plans", ())
+    planning_usage = Usage()
+    for plan in plans:
+        planning_usage = planning_usage.add(plan.usage)
+        suite = plan.suite
+        version = suite.suite_version
+        directory = run_dir / "regression"
+        details = asdict(plan)
+        contents = details.pop("suite")
+        contents.update(suite_id=suite.suite_id, uncovered_requirements=suite.uncovered_requirements)
+        write_json(directory / f"suite-{version:02d}.json", contents)
+        write_json(directory / f"plan-{version:02d}.json", {
+            **details, "suite_id": suite.suite_id, "suite_version": version,
+            "root_cause_version": suite.root_cause_version,
+        })
+        if plan is plans[-1]:
+            write_json(directory / "suite.json", contents)
+
     for attempt, (candidate, records, report) in enumerate(state["rounds"], start=1):
         attempt_dir = run_dir / f"attempt-{attempt:02d}"
         attempt_dir.mkdir(exist_ok=True)
@@ -97,6 +115,12 @@ def save_run(
             },
         )
         write_json(attempt_dir / "verify.json", asdict(report))
+        if report.regression_coverage:
+            write_json(attempt_dir / "regression.json", {
+                "attempt": attempt, "patch_id": candidate.patch_id,
+                "root_cause_version": candidate.root_cause_version,
+                **asdict(report.regression_coverage),
+            })
 
     selected_idx = state.get("selected_round_index")
     frozen_patch_id = state.get("frozen_patch_id")
@@ -134,6 +158,17 @@ def save_run(
     }
     if profile is not None:
         summary_fields["profile"] = profile
+    if plans:
+        summary_fields["regression"] = {
+            "frozen_suite_id": state.get("frozen_suite_id"),
+            "frozen_root_cause_version": (
+                state["rounds"][selected_idx][0].root_cause_version if selected_idx is not None else None
+            ),
+            "active_suite_id": plans[-1].suite.suite_id,
+            "plans": len(plans),
+            "requests": sum(plan.requests for plan in plans),
+            "usage": asdict(planning_usage),
+        }
     if state.get("patch_error"):
         summary_fields["patch_error"] = state["patch_error"]
     write_json(run_dir / "summary.json", summary_fields)

@@ -1,5 +1,5 @@
 import argparse
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 import re
 import shlex
@@ -23,6 +23,8 @@ from .harness import MockHarness, SecBenchDockerHarness, verify_public_view_isol
 from .llm import LLMConfig, OpenAICompatibleClient
 from .observability import Tracer, create_tracer
 from .patching import LLMPatcher, PatcherConfig, propose_patch
+from .regression import LLMRegressionAgent, RegressionConfig
+from .regression_tools import load_public_rules
 from .tools import list_files
 from .verification import SemanticReviewer, verify_candidate
 
@@ -151,18 +153,14 @@ def _invoke_graph(graph, budget: Budget, recursion_limit: int, tracer: Tracer):
 
 def run_demo(
     scenario: str,
-    max_attempts: int = 3,
-    max_tool_calls: int = 15,
-    max_duration_ms: int = 600_000,
+    max_loops: int = 3,
     *,
+    max_attempts: int | None = None,
     tracer: Tracer | None = None,
     run_id: str | None = None,
 ):
-    budget = Budget(
-        max_attempts=max_attempts,
-        max_tool_calls=max_tool_calls,
-        max_duration_ms=max_duration_ms,
-    )
+    resolved_loops = max_attempts if max_attempts is not None else max_loops
+    budget = Budget(max_loops=resolved_loops)
     harness = MockHarness.from_file(FIXTURE, scenario)
     active_tracer = tracer or create_tracer(
         run_id=run_id or uuid4().hex,
@@ -177,20 +175,25 @@ def run_demo(
         verify_candidate,
         tracer=active_tracer,
     )
-    return _invoke_graph(graph, budget, max_attempts * 3 + 4, active_tracer)
+    return _invoke_graph(graph, budget, resolved_loops * 3 + 4, active_tracer)
 
 
 def _parse_dev_smoke(raw: str) -> tuple[str, str]:
+    check_id, command = _parse_command(raw)
+    return f"smoke-{check_id}", command
+
+
+def _parse_command(raw: str) -> tuple[str, str]:
     check_id, _, command = raw.partition("=")
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", check_id):
-        raise argparse.ArgumentTypeError("冒烟检查 ID 只能使用字母、数字、点、横线和下划线")
+        raise argparse.ArgumentTypeError("检查 ID 只能使用字母、数字、点、横线和下划线")
     try:
         argv = shlex.split(command)
     except ValueError as exc:
         raise argparse.ArgumentTypeError(str(exc)) from exc
     if not argv or not argv[0]:
-        raise argparse.ArgumentTypeError("冒烟检查格式为 ID=命令")
-    return f"smoke-{check_id}", shlex.join(argv)
+        raise argparse.ArgumentTypeError("检查格式为 ID=命令")
+    return check_id, shlex.join(argv)
 
 
 def _public_r0_inputs(public_dir: Path) -> tuple[tuple[str, Path], ...]:
@@ -227,6 +230,8 @@ def run_case(
     diagnosis_config: DiagnosisConfig | None = None,
     patcher_config: PatcherConfig | None = None,
     dev_smoke_commands: tuple[tuple[str, str], ...] = (),
+    regression_adapters: tuple[tuple[str, str], ...] = (),
+    regression_config: RegressionConfig = RegressionConfig(),
 ):
     """按指定实验配置（b0/b1/b2/b3/b3-no-subagent/b3-no-reviewer）运行单条真实案例并落盘。"""
     if profile not in PROFILES:
@@ -234,8 +239,8 @@ def run_case(
     exp = PROFILES[profile]
     resolved_run_id = run_id or uuid4().hex
 
-    if harness is not None and dev_smoke_commands:
-        raise ValueError("注入自定义 Harness 时请在 Harness 上配置冒烟命令")
+    if harness is not None and (dev_smoke_commands or regression_adapters):
+        raise ValueError("注入自定义 Harness 时请在 Harness 上配置冒烟命令与回归适配器")
     if len({check_id for check_id, _ in dev_smoke_commands}) != len(dev_smoke_commands):
         raise ValueError("开发期冒烟检查 ID 重复")
     active_harness = harness or SecBenchDockerHarness(
@@ -245,9 +250,18 @@ def run_case(
         run_id=resolved_run_id,
         image_tag=image_tag,
         dev_smoke_commands=dev_smoke_commands,
+        regression_adapters=regression_adapters,
         dev_functional_inputs=_public_r0_inputs(public_case_dir) if exp.enable_dev_tests else (),
     )
     preview_case = active_harness.load_case()
+    rules = None
+    if exp.enable_dev_tests and exp.enable_dev_repro:
+        rules = load_public_rules(
+            public_case_dir, preview_case, active_harness.static_check_ids,
+            tuple(active_harness.regression_adapters),
+        )
+    if regression_adapters and rules is None:
+        raise ValueError("回归适配器需要完整开发闭环和公开 regression.json")
     active_tracer = tracer or create_tracer(
         run_id=resolved_run_id,
         case_id=preview_case.case_id,
@@ -267,14 +281,12 @@ def run_case(
         if enable_reviewer_override is None
         else enable_reviewer_override
     )
-    budget = budget_override or Budget(
-        max_attempts=exp.max_attempts,
-        max_tool_calls=exp.max_tool_calls,
-        max_duration_ms=exp.max_duration_ms,
-    )
+    budget = budget_override or Budget(max_loops=exp.max_loops)
 
     if exp.enable_diagnosis:
         diag_cfg = diagnosis_config or DiagnosisConfig(enable_subagents=use_subagents)
+        if rules:
+            diag_cfg = replace(diag_cfg, public_behaviors=tuple(dict.fromkeys(rule.behavior for rule in rules)))
         diagnose_fn = LLMDiagnosis(active_client, config=diag_cfg, tracer=active_tracer)
     else:
         diagnose_fn = _passthrough_b0_diagnose
@@ -288,6 +300,10 @@ def run_case(
     reviewer_obj = (
         SemanticReviewer(active_client, tracer=active_tracer) if use_reviewer else None
     )
+    regression_agent = (
+        LLMRegressionAgent(active_client, rules, active_harness.static_check_ids, regression_config)
+        if rules is not None else None
+    )
 
     graph = build_graph(
         active_harness.load_case,
@@ -298,13 +314,14 @@ def run_case(
         tracer=active_tracer,
         enable_reviewer=use_reviewer,
         reviewer=reviewer_obj,
+        regression_agent=regression_agent,
         require_full_verification=exp.enable_dev_tests and exp.enable_dev_repro,
         planned_functional_checks=(
             len(active_harness.dev_smoke_commands) + len(active_harness.dev_functional_inputs)
             if exp.enable_dev_tests else 0
         ),
     )
-    state = _invoke_graph(graph, budget, budget.max_attempts * 3 + 6, active_tracer)
+    state = _invoke_graph(graph, budget, budget.max_loops * 5 + 6, active_tracer)
 
     run_dir = save_run(
         state,
@@ -338,28 +355,41 @@ def main():
         "--dev-smoke-cmd", action="append", type=_parse_dev_smoke, default=[],
         help="live 开发期容器内的公开功能检查，格式 ID=命令，可重复",
     )
-    parser.add_argument("--max-attempts", type=int, default=3, help="案例的候选补丁上限")
-    parser.add_argument("--max-tool-calls", type=int, default=15, help="案例的工具调用上限")
     parser.add_argument(
-        "--max-duration-ms", type=int, default=600_000, help="案例的执行时长上限（毫秒）"
+        "--regression-adapter", action="append", type=_parse_command, default=[],
+        help="为公开 regression.json 注册正常功能程序，格式 ID=程序 固定参数，可重复",
+    )
+    parser.add_argument(
+        "--max-loops",
+        "--max-attempts",
+        dest="max_loops",
+        type=int,
+        default=30,
+        help="案例的最大修复循环（loop）次数上限",
     )
     parser.add_argument("--output", type=Path, default=Path("runs"), help="运行工件目录")
     args = parser.parse_args()
+    if args.regression_adapter:
+        profile = PROFILES[args.profile]
+        if args.mode != "live" or not (profile.enable_dev_tests and profile.enable_dev_repro):
+            parser.error("--regression-adapter 需要完整的 live 开发闭环")
+        if len(dict(args.regression_adapter)) != len(args.regression_adapter):
+            parser.error("回归适配器 ID 重复")
+        if not args.case_dir or not (args.case_dir / "regression.json").is_file():
+            parser.error("--regression-adapter 需要公开案例目录下的 regression.json")
     if args.dev_smoke_cmd:
         if args.mode != "live" or not PROFILES[args.profile].enable_dev_tests:
             parser.error("--dev-smoke-cmd 需要开启开发期测试的 live 配置")
         if len(dict(args.dev_smoke_cmd)) != len(args.dev_smoke_cmd):
             parser.error("开发期冒烟检查 ID 重复")
-    if args.max_attempts < 1 or args.max_tool_calls < 1 or args.max_duration_ms < 1:
-        parser.error("预算参数必须全部大于零")
+    if args.max_loops < 1:
+        parser.error("循环次数预算必须大于零")
 
     if args.mode == "mock":
         run_id = uuid4().hex
         state = run_demo(
             args.scenario,
-            max_attempts=args.max_attempts,
-            max_tool_calls=args.max_tool_calls,
-            max_duration_ms=args.max_duration_ms,
+            max_loops=args.max_loops,
             run_id=run_id,
         )
         run_dir = save_run(state, args.output, args.scenario, mode="mock", run_id=run_id)
@@ -368,11 +398,7 @@ def main():
 
     if args.case_dir is None:
         parser.error("--mode live 必须提供 --case-dir")
-    budget_override = Budget(
-        max_attempts=args.max_attempts,
-        max_tool_calls=args.max_tool_calls,
-        max_duration_ms=args.max_duration_ms,
-    )
+    budget_override = Budget(max_loops=args.max_loops)
     state, run_dir = run_case(
         args.case_dir,
         profile=args.profile,
@@ -383,6 +409,7 @@ def main():
         enable_subagents_override=False if args.no_subagents else None,
         enable_reviewer_override=False if args.no_reviewer else None,
         dev_smoke_commands=tuple(args.dev_smoke_cmd),
+        regression_adapters=tuple(args.regression_adapter),
     )
     print(f"live {args.profile} {state['status']} {run_dir}")
 

@@ -1,8 +1,7 @@
 # VulnFixLoop 模块规格说明书（Specs）
 
 > 本目录存放 VulnFixLoop 按实际系统模块拆分的工程规格说明书，用于指导代码实现、接口联调与验收测试。  
-> 状态：当前规格（v1，已对齐 `ai/vulnfixloop/vulnfixloop/contracts.py`）。  
-> 上游见 [模块详细设计](../proposal/module-design.md)、[SEC-Bench 与系统执行 Walkthrough](../secbench-walkthrough.md) 和 [验证层设计](../proposal/verify-design.md)。
+> 当前规格 v1 采用 [公共契约](../../vulnfixloop/contracts.py)。整体流程见 [系统架构](../../README.md#系统架构) 与 [SEC-Bench Walkthrough](../secbench-walkthrough.md)。
 
 ---
 
@@ -13,6 +12,7 @@
 | **Harness** | [harness.md](harness.md) | `vulnfixloop/harness.py` | SEC-Bench 数据脱敏、容器工作区管理与客观执行事实采集 |
 | **Orchestrator & Artifacts** | [orchestrator.md](orchestrator.md) | `vulnfixloop/graph.py`、`artifacts.py`、`__main__.py` | LangGraph 状态机调度、统一预算扣减、结构化路由与工件归档 |
 | **Diagnosis (RCA)** | [diagnosis.md](diagnosis.md) | `vulnfixloop/diagnosis.py`（及只读工具） | 只读定位、根因分析、按需 subAgent 补证与带版本交接 |
+| **Regression Test Agent** | [regression.md](regression.md) | `vulnfixloop/regression.py`、`regression_tools.py` | 公开功能测试规划、声明式准入和增量覆盖 |
 | **Patcher** | [patching.md](patching.md) | `vulnfixloop/patching.py`（及补丁检查工具） | 独立会话补丁生成、本地安全/应用校验与确定性 `patch_id` |
 | **Verification** | [verification.md](verification.md) | `vulnfixloop/verification.py` | 消费多阶段执行记录、独立规则裁判、可选语义 Reviewer 与双 `scope` 过滤 |
 | **Oracle & Eval Pipeline** | [oracle-eval.md](oracle-eval.md) | `ai/verify/`（规划中） | 离线变体生成与配对过滤、R0/R1 回归基线、B0–B3 批量实验与指标计算 |
@@ -22,12 +22,14 @@
 
 ## 2. 跨模块公共契约速查
 
-所有在线模块通过 `ai/vulnfixloop/vulnfixloop/contracts.py`（`SCHEMA_VERSION = 1`）中的不可变 `@dataclass(frozen=True)` 交换数据：
+所有在线模块通过 `vulnfixloop/contracts.py`（`SCHEMA_VERSION = 1`）中的不可变 `@dataclass(frozen=True)` 交换数据：
 
 ```text
 CaseInput
   ─(Diagnosis)────► RootCauseReport (version, status, EvidenceRef[], repair_targets, preserve, usage)
+  ─(可选基础规划)──► RegressionPlanReport (suite, added, reused, rejected, usage)
   ─(Patcher)──────► PatchCandidate  (patch_id, root_cause_version, diff, usage)
+  ─(可选增量规划)──► RegressionPlanReport (patch_id, suite, usage)
   ─(Harness)──────► ExecutionRecord[] (stage, status, reason_code, check_id, returncode, duration_ms, log_ref)
   ─(Verification)─► VerifyReport    (scope, security_verdict, regression_status, failure_type, checks[])
   ─(Orchestrator)─► RunStatus + 冻结 patch_id + runs/<run_id>/ 全量归档

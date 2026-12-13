@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from vulnfixloop.__main__ import run_demo
+from vulnfixloop.contracts import Budget
 from vulnfixloop.llm import LLMConfig, OpenAICompatibleClient
 from vulnfixloop.observability import (
     LangfuseSettings,
@@ -18,10 +19,12 @@ from vulnfixloop.observability import (
     load_dotenv,
 )
 from vulnfixloop.tools import (
+    DEFAULT_TOOL_TIMEOUT_S,
     EditBlock,
     apply_edit_blocks_to_diff,
     check_patch,
     list_files,
+    parse_tool_timeout,
     read_file,
     search_code,
 )
@@ -126,6 +129,75 @@ class ToolsTest(unittest.TestCase):
                 ["git", "status", "--porcelain"], cwd=root, capture_output=True, text=True, check=True
             )
             self.assertEqual(status.stdout.strip(), "")
+
+    def test_tool_timeout_default_120s_adjustable_and_enforced(self):
+        self.assertEqual(DEFAULT_TOOL_TIMEOUT_S, 120.0)
+        self.assertEqual(parse_tool_timeout(None), 120.0)
+        self.assertEqual(parse_tool_timeout(45), 45.0)
+        self.assertEqual(parse_tool_timeout("300.5"), 300.5)
+        for bad in (0, -1, True, "abc", float("nan"), float("inf")):
+            with self.assertRaises(ValueError):
+                parse_tool_timeout(bad)
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _init_git_repo(root)
+
+            # 默认 timeout=120s 与自定义 timeout 均正确传入 git apply --check
+            diff = apply_edit_blocks_to_diff(
+                root,
+                [
+                    EditBlock(
+                        file="src/parser.c",
+                        old_block="    if (n < 0) return -1;\n",
+                        new_block="    if (n < 0 || n > 1024) return -1;\n",
+                    )
+                ],
+            )
+            recorded_timeouts: list[float] = []
+            real_run = subprocess.run
+
+            def spy_run(*args, **kwargs):
+                recorded_timeouts.append(kwargs.get("timeout"))
+                return real_run(*args, **kwargs)
+
+            with patch("vulnfixloop.tools.subprocess.run", side_effect=spy_run):
+                self.assertTrue(check_patch(root, diff).ok)
+                self.assertTrue(check_patch(root, diff, timeout=250).ok)
+            self.assertEqual(recorded_timeouts, [120.0, 250.0])
+
+            # 模拟 list_files / search_code 超时
+            with patch("vulnfixloop.tools.time.monotonic", side_effect=[0.0, 200.0]):
+                with self.assertRaises(TimeoutError):
+                    list_files(root, timeout=10.0)
+            with patch("vulnfixloop.tools.time.monotonic", side_effect=[0.0, 200.0]):
+                with self.assertRaises(TimeoutError):
+                    search_code(root, "parse_len", timeout=10.0)
+
+    def test_tools_capture_content_switch(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _init_git_repo(root)
+
+            redacted = MemoryTracer(capture_content=False)
+            list_files(root, subdir="src", tracer=redacted)
+            search_code(root, "parse_len", path_glob="src/*", tracer=redacted)
+            read_file(root, "src/parser.c", start_line=1, end_line=2, tracer=redacted)
+            self.assertNotIn("src/parser.c", repr(redacted.events))
+            self.assertNotIn("parse_len", repr(redacted.events))
+
+            full = MemoryTracer(capture_content=True)
+            list_files(root, subdir="src", timeout=90, tracer=full)
+            search_code(root, "parse_len", path_glob="src/*", timeout=150, tracer=full)
+            read_file(root, "src/parser.c", start_line=1, end_line=2, tracer=full)
+            self.assertEqual(full.events[0]["input"]["subdir"], "src")
+            self.assertEqual(full.events[0]["input"]["timeout"], 90.0)
+            self.assertIn("src/parser.c", full.events[0]["output"]["files"])
+            self.assertEqual(full.events[1]["input"]["pattern"], "parse_len")
+            self.assertEqual(full.events[1]["input"]["timeout"], 150.0)
+            self.assertEqual(full.events[1]["output"]["matches"][0]["path"], "src/parser.c")
+            self.assertEqual(full.events[2]["input"]["path"], "src/parser.c")
+            self.assertIn("parse_len", full.events[2]["output"]["content"])
 
 
 class LLMAndObservabilityTest(unittest.TestCase):
@@ -271,6 +343,85 @@ class LLMAndObservabilityTest(unittest.TestCase):
         tracer = LangfuseTracer(sdk, Mock())
         self.assertEqual(run_demo("success", tracer=tracer)["status"], "passed")
         sdk.flush.assert_called_once_with()
+
+    def test_langfuse_capture_content_switch_exports_prompts_and_outputs(self):
+        with TemporaryDirectory() as tmp:
+            env_file = Path(tmp) / ".env"
+            env_file.write_text(
+                "VULNFIXLOOP_LANGFUSE_ENABLED=auto\n"
+                "VULNFIXLOOP_LANGFUSE_CAPTURE_CONTENT=true\n"
+                "LANGFUSE_PUBLIC_KEY=pk-test\n"
+                "LANGFUSE_SECRET_KEY=sk-test\n",
+                encoding="utf-8",
+            )
+            with patch.dict(os.environ, {}, clear=True):
+                settings = LangfuseSettings.from_env(env_file)
+                self.assertTrue(settings.should_enable)
+                self.assertTrue(settings.capture_content)
+
+        tracer = MemoryTracer(capture_content=True)
+        client = OpenAICompatibleClient(
+            LLMConfig("https://example.invalid/v1", "sk-test", "deepseek-v4.1-flash"),
+            tracer=tracer,
+            post_fn=Mock(
+                return_value={
+                    "model": "deepseek-v4.1-flash",
+                    "choices": [{"message": {"content": "full-model-answer"}}],
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+                }
+            ),
+        )
+        client.chat([{"role": "user", "content": "full-user-prompt"}], name="diag.gen")
+        self.assertEqual(tracer.events[0]["input"], [{"role": "user", "content": "full-user-prompt"}])
+        self.assertEqual(tracer.events[0]["output"], "full-model-answer")
+
+        try:
+            from langfuse import Langfuse, propagate_attributes
+            from opentelemetry.sdk.trace import TracerProvider
+            from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+        except ImportError:
+            return
+
+        exporter = InMemorySpanExporter()
+        sdk = Langfuse(
+            public_key=f"pk-lf-{uuid4().hex}",
+            secret_key="sk-lf-offline-test",
+            span_exporter=exporter,
+            tracer_provider=TracerProvider(shutdown_on_exit=False),
+            sample_rate=1.0,
+            tracing_enabled=True,
+        )
+        self.addCleanup(sdk.shutdown)
+        lf_tracer = LangfuseTracer(
+            sdk, propagate_attributes, "run-cap", "case-cap", {"mode": "live"}, capture_content=True
+        )
+        lf_client = OpenAICompatibleClient(
+            LLMConfig("https://example.invalid/v1", "sk-secret-key", "deepseek-v4.1-flash"),
+            tracer=lf_tracer,
+            post_fn=Mock(
+                return_value={
+                    "model": "deepseek-v4.1-flash",
+                    "choices": [{"message": {"content": "visible-reply-body"}}],
+                    "usage": {"prompt_tokens": 8, "completion_tokens": 6},
+                }
+            ),
+        )
+        lf_client.chat([{"role": "user", "content": "visible-prompt-body"}], name="cap-gen")
+        lf_tracer.flush()
+        gen_span = next(s for s in exporter.get_finished_spans() if s.name == "cap-gen")
+        payload = gen_span.to_json()
+        self.assertIn("visible-prompt-body", payload)
+        self.assertIn("visible-reply-body", payload)
+        self.assertNotIn("sk-secret-key", payload)
+
+    def test_budget_is_loop_count_only(self):
+        from dataclasses import asdict
+
+        self.assertEqual(asdict(Budget()), {"max_loops": 30})
+        self.assertEqual(Budget(max_attempts=2), Budget(max_loops=2))
+        self.assertEqual(Budget(max_loops=4).max_attempts, 4)
+        with self.assertRaises(ValueError):
+            Budget(max_loops=2, max_attempts=3)
 
 
 if __name__ == "__main__":

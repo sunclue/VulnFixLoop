@@ -1,5 +1,6 @@
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from hashlib import sha256
+import json
 from typing import Literal
 
 SCHEMA_VERSION = 1
@@ -43,9 +44,24 @@ class EvidenceRef:
 
 @dataclass(frozen=True)
 class Budget:
-    max_attempts: int = 3
-    max_tool_calls: int = 15
-    max_duration_ms: int = 600_000
+    max_loops: int = 30
+
+    def __init__(
+        self,
+        max_loops: int | None = None,
+        *,
+        max_attempts: int | None = None,
+    ) -> None:
+        if max_loops is not None and max_attempts is not None and max_loops != max_attempts:
+            raise ValueError("max_loops 与 max_attempts 不能同时指定不同值")
+        resolved = 30 if (max_loops is None and max_attempts is None) else (
+            max_loops if max_loops is not None else max_attempts
+        )
+        object.__setattr__(self, "max_loops", resolved)
+
+    @property
+    def max_attempts(self) -> int:
+        return self.max_loops
 
 
 @dataclass(frozen=True)
@@ -109,6 +125,80 @@ class PatchCandidate:
 
 
 @dataclass(frozen=True)
+class PublicRule:
+    rule_id: str
+    behavior: str
+    paths: tuple[str, ...]
+    source: Literal["existing", "spec", "baseline"]
+    ref: str
+    check_id: str = ""
+    adapter: str = ""
+    input_value: str = ""
+    expected: str | None = None
+    allow_padding: bool = False
+    unavailable: str = ""
+
+
+@dataclass(frozen=True)
+class BehaviorRequirement:
+    requirement_id: str
+    description: str
+    source: Literal["preserve", "public", "diff"]
+
+
+@dataclass(frozen=True)
+class RegressionTestCase:
+    test_id: str
+    requirement_ids: tuple[str, ...]
+    evidence_refs: tuple[EvidenceRef, ...]
+    adapter_id: str = ""
+    input_value: str = ""
+    expected_stdout: str | None = None
+
+
+@dataclass(frozen=True)
+class RegressionTestSuite:
+    case_id: str
+    base_commit: str
+    suite_version: int
+    root_cause_version: int
+    static_ids: tuple[str, ...]
+    requirements: tuple[BehaviorRequirement, ...]
+    tests: tuple[RegressionTestCase, ...]
+    parent_suite_id: str | None = None
+
+    @property
+    def suite_id(self) -> str:
+        content = (
+            self.case_id, self.base_commit, self.static_ids,
+            [asdict(item) for item in self.requirements],
+            [asdict(item) for item in self.tests],
+        )
+        return sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()
+
+    @property
+    def uncovered_requirements(self) -> tuple[str, ...]:
+        covered = {key for test in self.tests for key in test.requirement_ids}
+        return tuple(item.requirement_id for item in self.requirements if item.requirement_id not in covered)
+
+    @property
+    def planned_ids(self) -> tuple[str, ...]:
+        return self.static_ids + tuple(test.test_id for test in self.tests if test.adapter_id)
+
+
+@dataclass(frozen=True)
+class RegressionPlanReport:
+    phase: Literal["base", "incremental"]
+    patch_id: str | None
+    suite: RegressionTestSuite
+    added: tuple[str, ...]
+    reused: tuple[str, ...]
+    rejected: tuple[str, ...]
+    requests: int
+    usage: Usage
+
+
+@dataclass(frozen=True)
 class ExecutionRecord:
     patch_id: str
     stage: ExecutionStage
@@ -119,6 +209,7 @@ class ExecutionRecord:
     duration_ms: int
     log_ref: str
     detail: str
+    stdout_sha256: str | None = None
 
 
 @dataclass(frozen=True)
@@ -128,6 +219,20 @@ class CheckResult:
     result: CheckStatus
     evidence_refs: tuple[EvidenceRef, ...]
     detail: str
+
+
+@dataclass(frozen=True)
+class RegressionCoverage:
+    suite_id: str
+    suite_version: int
+    planned: tuple[str, ...]
+    missing: tuple[str, ...]
+    duplicates: tuple[str, ...]
+    unexpected: tuple[str, ...]
+    uncovered: tuple[str, ...]
+    requirement_coverage: float | None
+    execution_coverage: float | None
+    pass_rate: float | None
 
 
 @dataclass(frozen=True)
@@ -142,3 +247,4 @@ class VerifyReport:
     detail: str
     reviewer_status: Literal["skipped", "completed", "degraded"] = "skipped"
     reviewer_usage: Usage = Usage()
+    regression_coverage: RegressionCoverage | None = None

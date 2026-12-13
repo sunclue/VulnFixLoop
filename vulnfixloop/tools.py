@@ -4,11 +4,16 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from difflib import unified_diff
 import fnmatch
+import math
 from pathlib import Path
 import re
 import subprocess
+import time
 
 from .observability import NoopTracer, Tracer
+
+DEFAULT_TOOL_TIMEOUT_S = 120.0
+MAX_TOOL_TIMEOUT_S = 3600.0
 
 IGNORED_DIRS = frozenset(
     {".git", "__pycache__", ".venv", "venv", "node_modules", ".pytest_cache", ".mypy_cache"}
@@ -101,18 +106,46 @@ def is_protected_path(rel_path: str, *, allow_build_files: bool = False) -> str 
     return None
 
 
+def parse_tool_timeout(
+    raw: object,
+    *,
+    default: float = DEFAULT_TOOL_TIMEOUT_S,
+    max_timeout: float = MAX_TOOL_TIMEOUT_S,
+) -> float:
+    """解析并校验工具超时（秒），默认 120s，允许模型按需调节。"""
+    if raw is None:
+        return default
+    if isinstance(raw, bool):
+        raise ValueError("timeout 必须为正数（秒）")
+    try:
+        value = float(raw)  # type: ignore[arg-type]
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"非法 timeout 参数: {raw!r}") from exc
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError("timeout 必须大于 0（秒）")
+    return min(value, max_timeout)
+
+
 def list_files(
     repo_root: Path,
     subdir: str = "",
     max_entries: int = 200,
     *,
+    timeout: float = DEFAULT_TOOL_TIMEOUT_S,
     tracer: Tracer | None = None,
 ) -> FileListResult:
     if max_entries < 1:
         raise ValueError("max_entries 必须大于零")
+    timeout_s = parse_tool_timeout(timeout)
+    deadline = time.monotonic() + timeout_s
     active_tracer = tracer or NoopTracer()
+    span_input = (
+        {"subdir": subdir, "max_entries": max_entries, "timeout": timeout_s}
+        if active_tracer.capture_content
+        else {"has_subdir": bool(subdir), "max_entries": max_entries, "timeout": timeout_s}
+    )
     with active_tracer.span(
-        "tool.list_files", {"has_subdir": bool(subdir), "max_entries": max_entries},
+        "tool.list_files", span_input,
         as_type="retriever",
     ) as span:
         root = repo_root.resolve()
@@ -124,10 +157,14 @@ def list_files(
         truncated = False
         stack = [start_dir]
         while stack:
+            if time.monotonic() > deadline:
+                raise TimeoutError(f"list_files 执行超时（>{timeout_s:g}s）")
             current = stack.pop()
             entries = sorted(current.iterdir(), key=lambda p: p.name)
             subdirs = []
             for entry in entries:
+                if time.monotonic() > deadline:
+                    raise TimeoutError(f"list_files 执行超时（>{timeout_s:g}s）")
                 if entry.name in IGNORED_DIRS:
                     continue
                 if entry.is_dir():
@@ -142,7 +179,12 @@ def list_files(
             stack.extend(reversed(subdirs))
 
         result = FileListResult(files=tuple(collected), truncated=truncated)
-        span.set_output({"count": len(result.files), "truncated": truncated})
+        span_output = (
+            {"count": len(result.files), "truncated": truncated, "files": list(result.files)}
+            if active_tracer.capture_content
+            else {"count": len(result.files), "truncated": truncated}
+        )
+        span.set_output(span_output)
         return result
 
 
@@ -152,24 +194,42 @@ def search_code(
     path_glob: str = "",
     max_hits: int = 50,
     *,
+    timeout: float = DEFAULT_TOOL_TIMEOUT_S,
     tracer: Tracer | None = None,
 ) -> SearchResult:
     if not pattern:
         raise ValueError("检索 pattern 不能为空")
     if max_hits < 1:
         raise ValueError("max_hits 必须大于零")
+    timeout_s = parse_tool_timeout(timeout)
+    deadline = time.monotonic() + timeout_s
     regex = re.compile(pattern)
     active_tracer = tracer or NoopTracer()
+    span_input = (
+        {
+            "pattern": pattern,
+            "path_glob": path_glob,
+            "max_hits": max_hits,
+            "timeout": timeout_s,
+        }
+        if active_tracer.capture_content
+        else {"has_path_glob": bool(path_glob), "max_hits": max_hits, "timeout": timeout_s}
+    )
     with active_tracer.span(
         "tool.search_code",
-        {"has_path_glob": bool(path_glob), "max_hits": max_hits},
+        span_input,
         as_type="retriever",
     ) as span:
         root = repo_root.resolve()
-        all_files = list_files(root, max_entries=10_000).files
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError(f"search_code 执行超时（>{timeout_s:g}s）")
+        all_files = list_files(root, max_entries=10_000, timeout=remaining).files
         hits: list[SearchHit] = []
         truncated = False
         for rel in all_files:
+            if time.monotonic() > deadline:
+                raise TimeoutError(f"search_code 执行超时（>{timeout_s:g}s）")
             if path_glob and not fnmatch.fnmatch(rel, path_glob):
                 continue
             file_path = root / rel
@@ -180,6 +240,8 @@ def search_code(
                 continue
             text = raw.decode("utf-8", errors="replace")
             for line_no, line in enumerate(text.splitlines(), start=1):
+                if (line_no & 1023) == 0 and time.monotonic() > deadline:
+                    raise TimeoutError(f"search_code 执行超时（>{timeout_s:g}s）")
                 if regex.search(line):
                     if len(hits) >= max_hits:
                         truncated = True
@@ -188,7 +250,19 @@ def search_code(
             if truncated:
                 break
         result = SearchResult(hits=tuple(hits), truncated=truncated)
-        span.set_output({"hits": len(result.hits), "truncated": truncated})
+        span_output = (
+            {
+                "hits": len(result.hits),
+                "truncated": truncated,
+                "matches": [
+                    {"path": hit.path, "line_no": hit.line_no, "text": hit.text}
+                    for hit in result.hits
+                ],
+            }
+            if active_tracer.capture_content
+            else {"hits": len(result.hits), "truncated": truncated}
+        )
+        span.set_output(span_output)
         return result
 
 
@@ -199,20 +273,38 @@ def read_file(
     end_line: int | None = None,
     max_lines: int = 200,
     *,
+    timeout: float = DEFAULT_TOOL_TIMEOUT_S,
     tracer: Tracer | None = None,
 ) -> FileSlice:
     if start_line < 1 or max_lines < 1:
         raise ValueError("start_line 与 max_lines 必须大于零")
+    timeout_s = parse_tool_timeout(timeout)
+    deadline = time.monotonic() + timeout_s
     active_tracer = tracer or NoopTracer()
+    span_input = (
+        {
+            "path": rel_path,
+            "start_line": start_line,
+            "end_line": end_line,
+            "max_lines": max_lines,
+            "timeout": timeout_s,
+        }
+        if active_tracer.capture_content
+        else {"start_line": start_line, "end_line": end_line}
+    )
     with active_tracer.span(
         "tool.read_file",
-        {"start_line": start_line, "end_line": end_line},
+        span_input,
         as_type="retriever",
     ) as span:
+        if time.monotonic() > deadline:
+            raise TimeoutError(f"read_file 执行超时（>{timeout_s:g}s）")
         target, rel = _resolve_repo_path(repo_root, rel_path)
         if not target.is_file():
             raise ValueError(f"文件不存在: {rel}")
         raw = target.read_bytes()
+        if time.monotonic() > deadline:
+            raise TimeoutError(f"read_file 执行超时（>{timeout_s:g}s）")
         if _is_binary_bytes(raw[:4096]):
             raise ValueError(f"禁止读取二进制文件: {rel}")
         lines = raw.decode("utf-8", errors="replace").splitlines()
@@ -232,9 +324,20 @@ def read_file(
             content=numbered,
             truncated=truncated,
         )
-        span.set_output(
-            {"lines": len(selected), "total_lines": total, "truncated": truncated}
+        span_output = (
+            {
+                "path": result.path,
+                "start_line": result.start_line,
+                "end_line": result.end_line,
+                "lines": len(selected),
+                "total_lines": total,
+                "truncated": truncated,
+                "content": result.content,
+            }
+            if active_tracer.capture_content
+            else {"lines": len(selected), "total_lines": total, "truncated": truncated}
         )
+        span.set_output(span_output)
         return result
 
 
@@ -322,18 +425,29 @@ def check_patch(
     *,
     allow_build_files: bool = False,
     run_git_check: bool = True,
+    timeout: float = DEFAULT_TOOL_TIMEOUT_S,
     tracer: Tracer | None = None,
 ) -> PatchCheckResult:
     """对候选 unified diff 执行格式、路径安全、保护目录拦截与 git apply --check 预检。"""
+    timeout_s = parse_tool_timeout(timeout)
     active_tracer = tracer or NoopTracer()
     normalized = diff.replace("\r\n", "\n")
+    span_input = (
+        {"diff_chars": len(normalized), "timeout": timeout_s, "diff": normalized}
+        if active_tracer.capture_content
+        else {"diff_chars": len(normalized), "timeout": timeout_s}
+    )
     with active_tracer.span(
-        "tool.check_patch", {"diff_chars": len(normalized)}, as_type="tool"
+        "tool.check_patch", span_input, as_type="tool"
     ) as span:
         errors: list[str] = []
         if not normalized.strip():
             result = PatchCheckResult(ok=False, files=(), errors=("补丁内容为空",))
-            span.set_output({"ok": False, "error_count": len(result.errors)})
+            span.set_output(
+                {"ok": False, "error_count": len(result.errors), "errors": list(result.errors)}
+                if active_tracer.capture_content
+                else {"ok": False, "error_count": len(result.errors)}
+            )
             return result
 
         if "@@ " not in normalized or "--- " not in normalized or "+++ " not in normalized:
@@ -355,19 +469,32 @@ def check_patch(
                     cwd=repo_root,
                     input=normalized.encode("utf-8"),
                     capture_output=True,
-                    timeout=15,
+                    timeout=timeout_s,
                     check=False,
                 )
                 if proc.returncode != 0:
                     stderr = proc.stderr.decode("utf-8", errors="replace").strip()
                     errors.append(f"git apply --check 失败: {stderr or proc.returncode}")
             except subprocess.TimeoutExpired:
-                errors.append("git apply --check 超时")
+                errors.append(f"git apply --check 超时（>{timeout_s:g}s）")
             except OSError as exc:
                 errors.append(f"无法执行 git apply --check: {exc}")
 
         result = PatchCheckResult(ok=not errors, files=files, errors=tuple(errors))
-        span.set_output(
-            {"ok": result.ok, "file_count": len(result.files), "error_count": len(result.errors)}
+        span_output = (
+            {
+                "ok": result.ok,
+                "file_count": len(result.files),
+                "files": list(result.files),
+                "error_count": len(result.errors),
+                "errors": list(result.errors),
+            }
+            if active_tracer.capture_content
+            else {
+                "ok": result.ok,
+                "file_count": len(result.files),
+                "error_count": len(result.errors),
+            }
         )
+        span.set_output(span_output)
         return result

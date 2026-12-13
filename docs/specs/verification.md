@@ -2,7 +2,7 @@
 
 > 定义独立规则裁判、三值安全判定、回归状态分离、可选语义 Reviewer 与开发/最终双 `scope` 反馈过滤的工程规格。  
 > 状态：当前规格（v1，对齐 `ai/vulnfixloop/vulnfixloop/verification.py` 与 `contracts.py`）。  
-> 上游见 [Spec 索引](README.md)、[模块详细设计](../proposal/module-design.md#5-丁--独立验证与实验) 和 [验证层设计](../proposal/verify-design.md)。
+> 相关文档见 [Spec 索引](README.md) 和 [回归规划](regression.md)。
 
 ---
 
@@ -42,6 +42,7 @@ def verify_candidate(
     root_cause: RootCauseReport | None = None,
     prior_repro_failures: int = 0,
     enable_reviewer: bool = False,
+    regression_suite: RegressionTestSuite | None = None,
 ) -> VerifyReport
 ```
 
@@ -53,6 +54,7 @@ def verify_candidate(
 | `scope` | `Literal["development", "final"]` | `development` 用于在线返工；`final` 用于冻结补丁后的正式评测 |
 | `security_verdict` | `Literal["repro", "blocked", "inconclusive"]` | 三值安全结论（基于 `repro` 与 `variant` 阶段） |
 | `regression_status` | `Literal["pass", "fail", "inconclusive"]` | 独立回归结论（基于 `functional` 阶段） |
+| `regression_coverage` | `RegressionCoverage` 或 `None` | 启用规划后含套件标识、版本、缺口、ID 差异和三项覆盖统计 |
 | `failure_type` | `Literal["none", "candidate_failed", "root_cause_conflict", "infra_error"]` | 给 `Orchestrator` 做 `REFLECT` 路由的标准化原因码 |
 | `checks` | `tuple[CheckResult, ...]` | 每项检查的 `check_id / stage / result(pass|fail|inconclusive) / evidence_refs / detail` |
 | `detail` | `str` | 面向反馈和报告的核心判定摘要 |
@@ -62,6 +64,8 @@ def verify_candidate(
 ---
 
 ## 3. 规则裁判精确映射逻辑
+
+开发期传入套件时，先核对案例、基线和根因版本。裁判在记录副本上比较标准输出摘要，原始记录留在 `execution.json`。输出不符记功能失败。重复、意外 ID 或缺少输出摘要记为证据异常，已完成的原 PoC 判定保留。缺失计划 ID 或必测需求时，回归不得判通过。无其他失败时直接以 `inconclusive` 收尾。`final` 禁止传入开发套件。
 
 ### 3.1 前置校验
 1. `records` 为空 → 抛出 `ValueError("执行记录为空")`。

@@ -2,16 +2,16 @@
 
 > 定义 VulnFixLoop 的 LangGraph 状态机调度、统一预算控制、结构化回退路由、候选择优冻结与工件落盘规格。  
 > 状态：当前规格（v1，对齐 `ai/vulnfixloop/vulnfixloop/graph.py` 与 `artifacts.py`）。  
-> 上游见 [Spec 索引](README.md)、[模块详细设计](../proposal/module-design.md#4-丙--补丁生成与编排) 和 [SEC-Bench Walkthrough](../secbench-walkthrough.md)。
+> 相关文档见 [Spec 索引](README.md)、[回归规划](regression.md) 和 [SEC-Bench Walkthrough](../secbench-walkthrough.md)。
 
 ---
 
 ## 1. 职责与非职责
 
 ### 负责
-- 编排 `prepare → diagnose → patch → verify → finish` 主循环及条件回退边。
+- 编排 `prepare → diagnose → patch → verify → finish` 主循环及条件回退边；触发 `root_cause_conflict` 回退重诊断时，自动向支持增量参数的 `analyze` 传入历史根因报告（`prior_analyses`）与历史轮次记录（`prior_rounds`）。
 - 校验跨模块工件的一致性（`case_id`、`base_commit`、`version`、`patch_id`、`scope`），防止脏数据在图内流转。
-- 持有并统一扣减单案 `Budget`（候选轮数、工具调用次数、总执行时长），累计全流程 `Usage`。
+- 持有并统一扣减单案 `Budget`（修复循环次数 `max_loops`），累计全流程 `Usage`（工具调用次数、token 与执行耗时）。
 - 累积开发期已证实的修复要求（按 `check_id` 去重/保留），在候选中择优冻结最终 `patch_id`。
 - 负责 `runs/<run_id>/` 全量工件与 `trajectory.jsonl` 的原子化归档与续跑支撑。
 
@@ -33,10 +33,10 @@ def build_graph(
     propose_patch: Callable[
         [CaseInput, RootCauseReport, tuple[VerifyReport, ...], Budget], PatchCandidate
     ],
-    check_candidate: Callable[[CaseInput, PatchCandidate, int], tuple[ExecutionRecord, ...]],
-    verify_candidate: Callable[
-        [PatchCandidate, tuple[ExecutionRecord, ...], VerifyScope], VerifyReport
-    ],
+    check_candidate: Callable[..., tuple[ExecutionRecord, ...]],
+    verify_candidate: Callable[..., VerifyReport],
+    *,
+    regression_agent: LLMRegressionAgent | None = None,
 ) -> CompiledStateGraph
 ```
 
@@ -45,9 +45,11 @@ def build_graph(
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
 | `case` | `CaseInput` | 当前案例公开视图 |
-| `budget` | `Budget` | 案例级硬预算上限（`max_attempts=3, max_tool_calls=15, max_duration_ms=600_000`） |
+| `budget` | `Budget` | 案例级循环次数硬预算上限（`max_loops=30`） |
 | `usage` | `Usage` | 累计消耗（`tool_calls / prompt_tokens / completion_tokens / duration_ms`） |
 | `analyses` | `tuple[RootCauseReport, ...]` | 历次根因报告（按 `version` 1, 2, ... 递增追加） |
+| `regression_plans` / `active_regression_suite` | `tuple[RegressionPlanReport, ...]` / `RegressionTestSuite` | 启用回归规划后按顺序记录两阶段计划和最新套件 |
+| `frozen_suite_id` | `str` 或 `None` | 冻结候选实际使用的回归套件内容哈希 |
 | `rounds` | `tuple[tuple[PatchCandidate, tuple[ExecutionRecord, ...], VerifyReport], ...]` | 每轮候选、执行记录与验证报告的三元组历史 |
 | `candidate` | `PatchCandidate` | 当前轮候选补丁 |
 | `verify` | `VerifyReport` | 当前轮开发期验证报告 |
@@ -64,8 +66,14 @@ flowchart TD
     P -->|"baseline_reproduced == False"| F["finish"]
     P -->|"otherwise"| D["diagnose (LOCALIZE + ROOT_CAUSE)"]
     D -->|"status == needs_evidence OR budget exhausted"| F
-    D -->|"status == ready"| PA["patch (PATCH)"]
-    PA --> V["verify (Harness + Verification)"]
+    D -->|"ready, planner off"| PA["patch (PATCH)"]
+    D -->|"ready, planner on"| B["plan_regression"]
+    B --> PA
+    PA -->|"planner off"| V["verify (Harness + Verification)"]
+    PA -->|"planner on"| X["extend_regression"]
+    X --> V
+    B -->|"budget exhausted"| F
+    X -->|"budget exhausted"| F
     V -->|"failure_type in (none, infra_error) OR budget exhausted"| F
     V -->|"failure_type == root_cause_conflict"| D
     V -->|"failure_type == candidate_failed"| PA
@@ -76,27 +84,23 @@ flowchart TD
 
 | 节点 | 前置/后置强制断言 | 违背时行为 |
 | --- | --- | --- |
-| `prepare` | `budget.max_attempts >= 1`、`max_tool_calls >= 1`、`max_duration_ms >= 1` | 抛出 `ValueError` 拒绝启动 |
+| `prepare` | `budget.max_loops >= 1` | 抛出 `ValueError` 拒绝启动 |
 | `diagnose` | `(report.case_id, report.base_commit, report.version) == (case.case_id, case.base_commit, len(analyses) + 1)` | 抛出 `ValueError` 中止运行 |
 | `patch` | `(candidate.case_id, candidate.base_commit, candidate.root_cause_version) == (case.case_id, case.base_commit, latest_rc.version)` 且 `candidate.diff.strip() != ""` | 抛出 `ValueError` |
 | `verify` | `records` 非空；`(report.case_id, report.patch_id) == (candidate.case_id, candidate.patch_id)`；`report.scope == "development"` | 抛出 `ValueError` |
 
 ### 3.2 预算计算与止损规则
 
-- 每次调用 `analyze` 或 `propose_patch` 前计算剩余预算：
+- 每次调用 `analyze` 或 `propose_patch` 前计算剩余循环预算：
   ```python
-  remaining = Budget(
-      max_attempts=max(0, budget.max_attempts - len(rounds)),
-      max_tool_calls=max(0, budget.max_tool_calls - usage.tool_calls),
-      max_duration_ms=max(0, budget.max_duration_ms - usage.duration_ms),
-  )
+  remaining = Budget(max_loops=max(0, budget.max_loops - len(rounds)))
   ```
 - 消耗累加来源：
   - `diagnose` 累加 `report.usage`；
   - `patch` 累加 `candidate.usage`；
-  - `verify` 累加执行记录的 `duration_ms` 和 `report.reviewer_usage`，包括 Reviewer 的模型耗时与 token。预算在阶段间检查，容器初始化和清理时间不包含在记录之和中。
-- 耗尽条件（满足任一即不可开启新一轮）：`len(rounds) >= budget.max_attempts` 或 `usage.tool_calls >= budget.max_tool_calls` 或 `usage.duration_ms >= budget.max_duration_ms`。
-- 递归保护：`graph.invoke(..., config={"recursion_limit": max_attempts * 3 + 4})`。
+  - `verify` 累加执行记录的 `duration_ms` 和 `report.reviewer_usage`，包括 Reviewer 的模型耗时与 token。`Usage` 仅用于记账与离线指标统计，不触发预算中止。
+- 耗尽条件：`len(rounds) >= budget.max_loops`。
+- 递归保护：`graph.invoke(..., config={"recursion_limit": max_loops * 5 + 6})`。
 
 ### 3.3 终态判定优先级（`finish`）
 
@@ -108,9 +112,9 @@ flowchart TD
 5. `verify.failure_type == "infra_error"` → **`inconclusive`**
 6. 其余（重试仍失败且预算用尽）→ **`budget_exhausted`**
 
-### 3.4 候选选择与冻结策略（二期增强）
+### 3.4 候选选择与冻结策略
 
-- 当前骨架默认交付最后一轮候选 `rounds[-1]`；进入多轮真实模型生成后，升级为确定性选优函数 `select_final_candidate(rounds)`：
+- `select_final_candidate` 排除应用或构建失败的轮次。启用规划时只比较已按当前 `suite_id` 验证过的候选。规划用量按阶段计入总预算，缺少必测覆盖时不能通过。`regression/` 归档历史与当前套件，`attempt-XX/regression.json` 绑定本轮检查，`summary.json` 记录冻结套件与根因版本。
   1. 优先选 `failure_type == "none"` 的候选；
   2. 若均未全通过，优先选 `security_verdict == "blocked"` 且通过 `checks` 数更多的候选；
   3. 平局按 diff 变更行数更小者胜出（最小修改原则）；

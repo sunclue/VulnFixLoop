@@ -38,12 +38,24 @@ def load_dotenv(env_file: Path | None = None) -> dict[str, str]:
     return loaded
 
 
+def _parse_bool_env(raw: str, *, default: bool = False) -> bool:
+    normalized = raw.strip().lower()
+    if not normalized:
+        return default
+    if normalized in ("1", "true", "yes", "on"):
+        return True
+    if normalized in ("0", "false", "no", "off"):
+        return False
+    return default
+
+
 @dataclass(frozen=True)
 class LangfuseSettings:
     enabled_mode: str = "auto"  # auto | true | false
     public_key: str = ""
     secret_key: str = ""
     host: str = "https://cloud.langfuse.com"
+    capture_content: bool = False
 
     @classmethod
     def from_env(cls, env_file: Path | None = None) -> "LangfuseSettings":
@@ -57,6 +69,10 @@ class LangfuseSettings:
                 os.environ.get("LANGFUSE_BASE_URL", "").strip()
                 or os.environ.get("LANGFUSE_HOST", "").strip()
                 or cls.host
+            ),
+            capture_content=_parse_bool_env(
+                os.environ.get("VULNFIXLOOP_LANGFUSE_CAPTURE_CONTENT", ""),
+                default=False,
             ),
         )
 
@@ -82,9 +98,10 @@ class GenerationHandle(SpanHandle):
 
 
 class Tracer:
-    """统一追踪接口。调用方只传允许上报的结构化摘要。"""
+    """统一追踪接口。默认仅上报结构化摘要，开启 capture_content 时可附加正文。"""
 
     enabled: bool = False
+    capture_content: bool = False
 
     def run(self, input_data: dict[str, Any]):
         return self.span("vulnfixloop-run", input_data, as_type="agent")
@@ -125,10 +142,18 @@ class MemoryTracer(Tracer):
 
     enabled: bool = True
 
-    def __init__(self, run_id: str = "", case_id: str = "", metadata: dict[str, Any] | None = None):
+    def __init__(
+        self,
+        run_id: str = "",
+        case_id: str = "",
+        metadata: dict[str, Any] | None = None,
+        *,
+        capture_content: bool = False,
+    ):
         self.run_id = run_id
         self.case_id = case_id
         self.metadata = dict(metadata or {})
+        self.capture_content = capture_content
         self.events: list[dict[str, Any]] = []
         self.flushed = False
 
@@ -198,12 +223,15 @@ class LangfuseTracer(Tracer):
         run_id: str = "",
         case_id: str = "",
         metadata: dict[str, Any] | None = None,
+        *,
+        capture_content: bool = False,
     ):
         self._client = client
         self._propagate_attributes = propagate_attributes
         self._run_id = run_id
         self._case_id = case_id
         self._metadata = {"run_id": run_id, "case_id": case_id, **(metadata or {})}
+        self.capture_content = capture_content
 
     @contextmanager
     def _observation(
@@ -335,7 +363,14 @@ def create_tracer(
             base_url=settings.host,
             tracer_provider=TracerProvider(shutdown_on_exit=False),
         )
-        return LangfuseTracer(client, propagate_attributes, run_id, case_id, metadata)
+        return LangfuseTracer(
+            client,
+            propagate_attributes,
+            run_id,
+            case_id,
+            metadata,
+            capture_content=settings.capture_content,
+        )
     except ImportError:
         return NoopTracer()
     except Exception:

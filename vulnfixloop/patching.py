@@ -10,7 +10,14 @@ from typing import Any
 from .contracts import Budget, CaseInput, PatchCandidate, RootCauseReport, Usage, VerifyReport
 from .llm import OpenAICompatibleClient
 from .observability import NoopTracer, Tracer
-from .tools import EditBlock, apply_edit_blocks_to_diff, check_patch, read_file, search_code
+from .tools import (
+    EditBlock,
+    apply_edit_blocks_to_diff,
+    check_patch,
+    parse_tool_timeout,
+    read_file,
+    search_code,
+)
 
 LINE_RANGE_RE = re.compile(r"^(\d+)(?:-(\d+))?$")
 FENCED_JSON_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL | re.IGNORECASE)
@@ -25,9 +32,10 @@ PATCHER_SYSTEM_PROMPT = """你是一个安全漏洞补丁生成器（Patcher）�
 5. 如果历史反馈中列出了已证实的修复要求，新补丁必须同时满足这些要求，且不能重复提交已失败的完全相同补丁。
 
 你必须只输出严格 JSON（不要输出其他解释文本），格式为以下二选一：
-方案 A（提交补丁编辑块）：
+方案 A（提交补丁编辑块，可选 check_timeout 调节本地 git apply 校验超时，单位秒，默认 120）：
 {
   "rationale": "简述为何该改动恢复了安全不变量并保持合法行为",
+  "check_timeout": 120,
   "edits": [
     {
       "file": "相对仓库根目录的文件路径",
@@ -37,10 +45,10 @@ PATCHER_SYSTEM_PROMPT = """你是一个安全漏洞补丁生成器（Patcher）�
   ]
 }
 
-方案 B（仅当缺少必要头文件或调用方定义时，请求只读补读文件）：
+方案 B（仅当缺少必要头文件或调用方定义时，请求只读补读文件，可选 timeout 单位秒，默认 120）：
 {
   "need_files": [
-    {"path": "相对路径", "start_line": 1, "end_line": 120}
+    {"path": "相对路径", "start_line": 1, "end_line": 120, "timeout": 120}
   ]
 }
 """
@@ -57,8 +65,8 @@ class PatchGenerationError(RuntimeError):
 
 @dataclass(frozen=True)
 class PatcherConfig:
-    max_local_retries: int = 2
-    max_extra_reads: int = 2
+    max_local_retries: int = 10
+    max_extra_reads: int = 50
     context_padding_lines: int = 40
     max_read_lines: int = 200
     allow_build_files: bool = False
@@ -213,8 +221,6 @@ class LLMPatcher:
         loaded_windows: set[tuple[str, int, int | None]] = set()
 
         for target in root_cause.repair_targets:
-            if usage.tool_calls >= budget.max_tool_calls:
-                break
             rel_path, line_range, symbol = _parse_repair_target(target)
             if not rel_path:
                 continue
@@ -225,25 +231,22 @@ class LLMPatcher:
                 start_line = max(1, line_range[0] - self.config.context_padding_lines)
                 end_line = line_range[1] + self.config.context_padding_lines
             elif symbol is not None:
-                if usage.tool_calls < budget.max_tool_calls:
-                    try:
-                        usage = usage.add(Usage(tool_calls=1))
-                        found = search_code(
-                            repo_root,
-                            re.escape(symbol),
-                            path_glob=rel_path,
-                            max_hits=5,
-                            tracer=self.tracer,
-                        )
-                        if found.hits:
-                            hit_line = found.hits[0].line_no
-                            start_line = max(1, hit_line - self.config.context_padding_lines)
-                            end_line = hit_line + self.config.context_padding_lines
-                    except ValueError:
-                        pass
+                try:
+                    usage = usage.add(Usage(tool_calls=1))
+                    found = search_code(
+                        repo_root,
+                        re.escape(symbol),
+                        path_glob=rel_path,
+                        max_hits=5,
+                        tracer=self.tracer,
+                    )
+                    if found.hits:
+                        hit_line = found.hits[0].line_no
+                        start_line = max(1, hit_line - self.config.context_padding_lines)
+                        end_line = hit_line + self.config.context_padding_lines
+                except (ValueError, TimeoutError):
+                    pass
 
-            if usage.tool_calls >= budget.max_tool_calls:
-                break
             window_key = (rel_path, start_line, end_line)
             if window_key in loaded_windows:
                 continue
@@ -263,7 +266,7 @@ class LLMPatcher:
                     f"共 {sliced.total_lines} 行）"
                 )
                 snippets.append(f"{header}\n```\n{sliced.content}\n```")
-            except ValueError as exc:
+            except (ValueError, TimeoutError) as exc:
                 snippets.append(f"### 目标 `{target}` 读取失败：{exc}")
 
         return snippets, usage
@@ -317,13 +320,11 @@ class LLMPatcher:
         budget: Budget,
         usage: Usage,
     ) -> tuple[str, Usage]:
+        del budget
         if not isinstance(raw_requests, list) or not raw_requests:
             raise ValueError("need_files 必须是非空列表")
         blocks: list[str] = []
         for item in raw_requests:
-            if usage.tool_calls >= budget.max_tool_calls:
-                blocks.append("- 工具调用预算已耗尽，无法继续补读。")
-                break
             if not isinstance(item, dict) or not isinstance(item.get("path"), str):
                 blocks.append(f"- 非法补读项: {item}")
                 continue
@@ -332,6 +333,7 @@ class LLMPatcher:
             end_line = item.get("end_line")
             end_line_int = int(end_line) if end_line is not None else None
             try:
+                timeout_s = parse_tool_timeout(item.get("timeout"))
                 usage = usage.add(Usage(tool_calls=1))
                 sliced = read_file(
                     repo_root,
@@ -339,13 +341,14 @@ class LLMPatcher:
                     start_line=start_line,
                     end_line=end_line_int,
                     max_lines=self.config.max_read_lines,
+                    timeout=timeout_s,
                     tracer=self.tracer,
                 )
                 blocks.append(
                     f"### 补读 `{sliced.path}`（第 {sliced.start_line}-{sliced.end_line} 行，"
                     f"共 {sliced.total_lines} 行）\n```\n{sliced.content}\n```"
                 )
-            except ValueError as exc:
+            except (ValueError, TypeError, TimeoutError) as exc:
                 blocks.append(f"### 补读 `{path}` 失败：{exc}")
         return "\n\n".join(blocks) + "\n\n请基于以上信息直接输出包含 `edits` 的严格 JSON。", usage
 
@@ -363,9 +366,9 @@ class LLMPatcher:
             raise ValueError(f"仓库快照目录不存在: {case.snapshot_ref}")
 
         usage = Usage()
-        if budget.max_tool_calls < 1:
+        if budget.max_loops < 1:
             raise PatchGenerationError(
-                "剩余工具预算不足，无法读取目标源码",
+                "剩余修复循环预算不足，无法生成新候选补丁",
                 errors=("budget_exhausted",),
                 usage=usage,
             )
@@ -434,10 +437,7 @@ class LLMPatcher:
                     ) from exc
 
                 if "need_files" in payload and "edits" not in payload:
-                    if (
-                        extra_reads_used < self.config.max_extra_reads
-                        and usage.tool_calls < budget.max_tool_calls
-                    ):
+                    if extra_reads_used < self.config.max_extra_reads:
                         extra_reads_used += 1
                         try:
                             supplement, usage = self._handle_need_files(
@@ -448,14 +448,17 @@ class LLMPatcher:
                         except ValueError as exc:
                             err = str(exc)
                     else:
-                        err = "补读次数或工具预算已达上限，请直接输出包含 edits 的 JSON"
+                        err = "补读次数已达上限，请直接输出包含 edits 的 JSON"
 
                     last_errors.append(err)
                     if retries_used < self.config.max_local_retries:
                         retries_used += 1
                         messages.append({"role": "user", "content": err})
                         continue
-                    span.set_output({"ok": False, "error_count": len(last_errors)})
+                    fail_out: dict[str, Any] = {"ok": False, "error_count": len(last_errors)}
+                    if self.tracer.capture_content:
+                        fail_out["errors"] = list(last_errors)
+                    span.set_output(fail_out)
                     raise PatchGenerationError(
                         "补丁生成失败：补读受限且未输出有效 edits",
                         errors=tuple(last_errors),
@@ -463,6 +466,8 @@ class LLMPatcher:
                     )
 
                 try:
+                    raw_check_timeout = payload.get("check_timeout", payload.get("timeout"))
+                    check_timeout = parse_tool_timeout(raw_check_timeout)
                     edit_blocks = _extract_edit_blocks(payload)
                     diff = apply_edit_blocks_to_diff(
                         repo_root,
@@ -481,21 +486,15 @@ class LLMPatcher:
                             }
                         )
                         continue
-                    span.set_output({"ok": False, "error_count": len(last_errors)})
+                    fail_out = {"ok": False, "error_count": len(last_errors)}
+                    if self.tracer.capture_content:
+                        fail_out["errors"] = list(last_errors)
+                    span.set_output(fail_out)
                     raise PatchGenerationError(
                         "补丁生成失败：编辑块无法转换为有效 diff",
                         errors=tuple(last_errors),
                         usage=usage,
                     ) from exc
-
-                if usage.tool_calls >= budget.max_tool_calls:
-                    last_errors.append("剩余工具预算不足，无法执行本地 check_patch 校验")
-                    span.set_output({"ok": False, "error_count": len(last_errors)})
-                    raise PatchGenerationError(
-                        "补丁生成失败：工具预算耗尽",
-                        errors=tuple(last_errors),
-                        usage=usage,
-                    )
 
                 usage = usage.add(Usage(tool_calls=1))
                 check_res = check_patch(
@@ -503,6 +502,7 @@ class LLMPatcher:
                     diff,
                     allow_build_files=self.config.allow_build_files,
                     run_git_check=True,
+                    timeout=check_timeout,
                     tracer=self.tracer,
                 )
                 if not check_res.ok:
@@ -550,13 +550,14 @@ class LLMPatcher:
                         usage=usage,
                     )
 
-                span.set_output(
-                    {
-                        "ok": True,
-                        "patch_id": candidate.patch_id,
-                        "file_count": len(check_res.files),
-                        "retries": retries_used,
-                        "extra_reads": extra_reads_used,
-                    }
-                )
+                ok_out: dict[str, Any] = {
+                    "ok": True,
+                    "patch_id": candidate.patch_id,
+                    "file_count": len(check_res.files),
+                    "retries": retries_used,
+                    "extra_reads": extra_reads_used,
+                }
+                if self.tracer.capture_content:
+                    ok_out["diff"] = candidate.diff
+                span.set_output(ok_out)
                 return candidate

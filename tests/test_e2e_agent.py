@@ -551,7 +551,7 @@ class FullAgentE2ETest(unittest.TestCase):
                 lambda c, cand, a: (),
                 verify_candidate,
             )
-            state = graph.invoke({"budget": Budget(max_attempts=3, max_tool_calls=15)})
+            state = graph.invoke({"budget": Budget(max_loops=3)})
             self.assertEqual(state["status"], "budget_exhausted")
             self.assertIsNone(state["frozen_patch_id"])
             self.assertTrue(state["patch_error"])

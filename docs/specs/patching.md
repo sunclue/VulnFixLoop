@@ -75,14 +75,14 @@ Patcher 统一采用**结构化 `search/replace` 编辑块（`[{file, old_block,
 | **非空与格式校验** | diff 非空且包含合法 `--- a/...` / `+++ b/...` 与 `@@` hunk | 触发 Patcher 内局部自修重试 |
 | **路径安全校验** | 拒绝绝对路径、`..` 路径穿越、空路径 | 拒绝并触发自修 |
 | **保护文件拦截** | 拒绝修改 `tests/`、`test/`、`oracles/`、`meta.json`、`Dockerfile`、`secb_helper.sh`、`Makefile`/`CMakeLists.txt`（除非根因明确涉及构建宏且显式放行） | 拒绝并提示模型只改源码 |
-| **可应用性校验** | 在 `snapshot_ref` 上运行 `git apply --check --unidiff-zero=false`（不改写工作区） | 失败则把 `git apply` 错误回传模型做局部自修 |
+| **可应用性校验** | 在 `snapshot_ref` 上运行 `git apply --check -`（不改写工作区，默认超时 `120s`，模型可通过 `check_timeout` / `timeout` 调节） | 失败则把 `git apply` 错误回传模型做局部自修 |
 
-- **本地自修预算**：单次 `propose_patch` 内最多允许 **1–2 次**格式/应用自修重试（每次计入 `Usage`，不得突破 `budget`）；仍失败时保留最后一次合法 diff 或抛出/返回可追踪失败原因给编排器。
+- **本地自修次数**：单次 `propose_patch` 内默认最多允许 **10 次**格式/应用自修重试（每次计入 `Usage`）；仍失败时保留最后一次合法 diff 或抛出/返回可追踪失败原因给编排器。
 
 ### 3.4 模型配置与调试追踪接口
 
 - 复用公共 `vulnfixloop/llm.py`（OpenAI 兼容 HTTP 客户端），通过本地 `.env` 或环境变量配置 `VULNFIXLOOP_API_BASE`、`VULNFIXLOOP_API_KEY`、`VULNFIXLOOP_MODEL`（密钥文件已被 `.gitignore` 忽略）。
-- 单次模型调用设置硬超时（如 60 秒）与温度固定（如 `temperature=0.0` 或可配置，便于 B0–B3 复现）。启用 Langfuse 时，generation 记录模型、耗时、已报告的 token 用量、消息数量和响应长度。
+- 单次模型调用设置硬超时（如 60 秒）与温度固定（如 `temperature=0.0` 或可配置，便于 B0–B3 复现）。启用 Langfuse 时，默认仅记录模型、耗时、已报告的 token 用量、消息数量和响应长度；设置 `VULNFIXLOOP_LANGFUSE_CAPTURE_CONTENT=true` 时同步上报完整消息、回复正文与工具输入输出。
 
 ---
 

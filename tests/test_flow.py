@@ -59,10 +59,14 @@ class FlowTest(unittest.TestCase):
                 self.assertEqual(state["status"], expected)
                 self.assertEqual(len(state["rounds"]), 1)
 
-    def test_tool_call_budget_stops_early(self):
-        state = run_demo("success", max_attempts=3, max_tool_calls=1)
+    def test_loop_budget_controls_only_loop_count(self):
+        state = run_demo("regression", max_loops=1)
         self.assertEqual(state["status"], "budget_exhausted")
-        self.assertEqual(state["rounds"], ())
+        self.assertEqual(len(state["rounds"]), 1)
+        # 只要循环次数足够，即使产生多次工具调用也不会因 tool_calls/duration 提前中止
+        passed = run_demo("root-conflict", max_loops=2)
+        self.assertEqual(passed["status"], "passed")
+        self.assertEqual(len(passed["rounds"]), 2)
 
     def test_missing_evidence_ends_before_patch(self):
         state = run_demo("missing-evidence", max_attempts=3)

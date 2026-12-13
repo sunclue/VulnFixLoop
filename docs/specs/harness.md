@@ -2,7 +2,7 @@
 
 > 定义 SEC-Bench 案例接入、公开/私有双视图隔离、Docker 工作区管理与多阶段执行采集的工程规格。  
 > 状态：当前规格（v1，对齐 `ai/vulnfixloop/vulnfixloop/contracts.py`）。  
-> 上游见 [Spec 索引](README.md)、[SEC-Bench Walkthrough](../secbench-walkthrough.md) 和 [验证层设计](../proposal/verify-design.md)。
+> 相关文档见 [Spec 索引](README.md)、[SEC-Bench Walkthrough](../secbench-walkthrough.md) 和 [回归规划](regression.md)。
 
 ---
 
@@ -70,6 +70,7 @@ run_input(
   - `returncode: int | None`：进程退出码；容器启动失败或基础设施中断时为 `None`。
   - `duration_ms: int`：单阶段墙钟耗时（毫秒）。
   - `log_ref: str`：原始 stdout/stderr 日志文件相对引用。
+  - `stdout_sha256: str | None` 记录功能检查的标准输出文本摘要。标准错误和日志前缀不参与哈希，断言由裁判核对。
   - `detail: str`：截断后的摘要（供上游日志和错误定位，严禁将数 MB 原始日志直接塞入内存字段）。
 
 ---
@@ -82,6 +83,8 @@ run_input(
 data/
 ├── public/<case_id>/           # 在线 Agent 可访问
 │   ├── case.json               # 对应 CaseInput
+│   ├── regression.json         # 可选公开行为与断言目录
+│   ├── r0/                     # 可选静态公开功能样例
 │   ├── repo/                   # 干净快照（checkout base_commit，剔除未来 commit）
 │   └── observations/
 │       └── baseline_san.log    # 基线 sanitizer_report
@@ -106,7 +109,7 @@ data/
    - **Stage 4 `functional` / `variant`**：**不重建容器**，在同一已编译容器内直接替换 `/testcase/<poc_filename>`（从 `/app/secb_helper.sh` 的 `$INPUT` 解析）或执行冒烟命令（`--help` / 空输入），循环跑完该 `scope` 允许的检查项。
 4. **开发期 vs 最终评测检查清单边界（已冻结红线）**：
    - 评测机形态：全组共享一台 WSL2/Linux + Docker 评测机运行真实 `Harness`，其余模块支持在普通笔记本上脱离 Docker 开发和单测。
-   - 在线 `check_candidate`（`scope="development"`）**只跑** `apply`、`build`、`repro`（原 PoC）及 `R0` 冒烟 / 仓库公开已有测试；**严禁跑任何配对过滤变体或 R1 gold 差分**。
+   - 在线 `check_candidate`（`scope="development"`）只跑 `apply`、`build`、`repro`（原 PoC）及公开 R0。提供 `regression_suite` 时，在静态检查之后追加登记的正常功能测试，静态 ID 只执行一次。禁止运行私有测试。
    - 最终评测入口（`scope="final"`）在冻结 `patch_id` 后调用同一底层 API 补跑私有 held-out `variant` 与 R1 `functional` 差分输入。
 
 ### 3.3 日志解析与截断规则

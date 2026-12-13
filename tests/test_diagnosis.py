@@ -223,7 +223,7 @@ class LLMDiagnosisTest(unittest.TestCase):
                 recorded_messages=recorded,
             )
             diagnosis = LLMDiagnosis(client, tracer=tracer)
-            report = diagnosis(case, None, 1, Budget(max_tool_calls=15))
+            report = diagnosis(case, None, 1, Budget())
 
             self.assertEqual(report.case_id, case.case_id)
             self.assertEqual(report.base_commit, commit)
@@ -372,7 +372,7 @@ class LLMDiagnosisTest(unittest.TestCase):
                 config=DiagnosisConfig(enable_subagents=True, max_lead_steps=4, subagent_max_tool_calls=3),
                 tracer=tracer,
             )
-            report = diagnosis(case, None, 1, Budget(max_tool_calls=15))
+            report = diagnosis(case, None, 1, Budget())
 
             self.assertEqual(report.status, "ready")
             # Lead 1 tool + code_structure 2 tools + spec_and_tests 1 tool = 4 tools
@@ -445,7 +445,7 @@ class LLMDiagnosisTest(unittest.TestCase):
                 config=DiagnosisConfig(enable_subagents=False),
                 tracer=tracer_off,
             )
-            report_off = diagnosis_off(case, None, 1, Budget(max_tool_calls=15))
+            report_off = diagnosis_off(case, None, 1, Budget())
 
             self.assertEqual(report_off.status, "ready")
             self.assertEqual(report_off.usage.tool_calls, 0)
@@ -453,26 +453,40 @@ class LLMDiagnosisTest(unittest.TestCase):
             span_names_off = [evt["name"] for evt in tracer_off.events if evt["type"] == "span"]
             self.assertFalse(any(name.startswith("diagnosis.subagent.") for name in span_names_off))
 
-        # 3) 剩余工具预算 < 3 时自动跳过派发
-        tracer_low = MemoryTracer()
-        recorded_low: list[list[dict[str, str]]] = []
+        # 3) 预算只控制 loop 次数，即使剩余 1 次 loop 也可正常派发 subAgent
+        tracer_loop1 = MemoryTracer()
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
             commit = _create_c_git_repo(root)
             case = _sample_case(root, commit)
 
-            diagnosis_low = LLMDiagnosis(
-                _make_fake_client([lead_try_dispatch, lead_direct_final], tracer=tracer_low, recorded_messages=recorded_low),
-                config=DiagnosisConfig(enable_subagents=True),
-                tracer=tracer_low,
+            sub_quick_final = json.dumps(
+                {
+                    "action": "final",
+                    "findings": "确认由 parse_count 负责校验。",
+                    "evidence_refs": [
+                        {
+                            "evidence_id": "sub-l1-1",
+                            "kind": "source",
+                            "artifact_ref": "src/parser.c",
+                            "locator": "3-8",
+                            "summary": "parse_count 缺少上界检查",
+                        }
+                    ],
+                    "gaps": [],
+                },
+                ensure_ascii=False,
             )
-            report_low = diagnosis_low(case, None, 1, Budget(max_tool_calls=2))
+            diagnosis_loop1 = LLMDiagnosis(
+                _make_fake_client([lead_try_dispatch, sub_quick_final, lead_direct_final], tracer=tracer_loop1),
+                config=DiagnosisConfig(enable_subagents=True),
+                tracer=tracer_loop1,
+            )
+            report_loop1 = diagnosis_loop1(case, None, 1, Budget(max_loops=1))
 
-            self.assertEqual(report_low.status, "ready")
-            self.assertLessEqual(report_low.usage.tool_calls, 2)
-            self.assertIn("低于派发门槛", recorded_low[1][-1]["content"])
-            span_names_low = [evt["name"] for evt in tracer_low.events if evt["type"] == "span"]
-            self.assertFalse(any(name.startswith("diagnosis.subagent.") for name in span_names_low))
+            self.assertEqual(report_loop1.status, "ready")
+            span_names_loop1 = [evt["name"] for evt in tracer_loop1.events if evt["type"] == "span"]
+            self.assertIn("diagnosis.subagent.code_structure", span_names_loop1)
 
     def test_four_handoff_gates_downgrade_invalid_ready_to_needs_evidence(self):
         base_valid = {
@@ -543,7 +557,7 @@ class LLMDiagnosisTest(unittest.TestCase):
             for name, payload, expected_keyword in cases:
                 with self.subTest(gate=name):
                     diagnosis = LLMDiagnosis(_make_fake_client([json.dumps(payload, ensure_ascii=False)]))
-                    report = diagnosis(case, None, 1, Budget(max_tool_calls=10))
+                    report = diagnosis(case, None, 1, Budget())
                     self.assertEqual(report.status, "needs_evidence")
                     self.assertTrue(report.open_questions)
                     self.assertTrue(
@@ -606,7 +620,7 @@ class LLMDiagnosisTest(unittest.TestCase):
             )
 
             diagnosis = LLMDiagnosis(_make_fake_client([v2_final], recorded_messages=recorded))
-            report = diagnosis(case, feedback, 2, Budget(max_tool_calls=10))
+            report = diagnosis(case, feedback, 2, Budget())
 
             self.assertEqual(report.version, 2)
             self.assertEqual(report.status, "ready")
@@ -645,7 +659,7 @@ class LLMDiagnosisTest(unittest.TestCase):
                 ensure_ascii=False,
             )
             diag_no_obs = LLMDiagnosis(_make_fake_client([honest_reply], recorded_messages=recorded_no_obs))
-            rep_no_obs = diag_no_obs(no_obs_case, None, 1, Budget(max_tool_calls=5))
+            rep_no_obs = diag_no_obs(no_obs_case, None, 1, Budget())
             self.assertEqual(rep_no_obs.status, "needs_evidence")
             self.assertIn("无基线运行观测", recorded_no_obs[0][1]["content"])
             self.assertEqual(rep_no_obs.open_questions, ("缺少基线崩溃观测日志，无法确认实际触发点。",))
@@ -656,7 +670,7 @@ class LLMDiagnosisTest(unittest.TestCase):
                 _make_fake_client(["not valid json", "still not json"]),
                 config=DiagnosisConfig(max_format_retries=1),
             )
-            rep_bad_fmt = diag_bad_fmt(normal_case, None, 1, Budget(max_tool_calls=5))
+            rep_bad_fmt = diag_bad_fmt(normal_case, None, 1, Budget())
             self.assertEqual(rep_bad_fmt.status, "needs_evidence")
             self.assertEqual(rep_bad_fmt.usage.prompt_tokens, 160)
             self.assertTrue(any("格式" in q for q in rep_bad_fmt.open_questions))
@@ -691,7 +705,7 @@ class LLMDiagnosisTest(unittest.TestCase):
             diag_guard = LLMDiagnosis(
                 _make_fake_client([try_write, valid_after_reject], recorded_messages=recorded_guard)
             )
-            rep_guard = diag_guard(normal_case, None, 1, Budget(max_tool_calls=5))
+            rep_guard = diag_guard(normal_case, None, 1, Budget())
             self.assertEqual(rep_guard.status, "ready")
             self.assertEqual(rep_guard.usage.tool_calls, 0)
             self.assertIn("拒绝工具 `write_file`", recorded_guard[1][-1]["content"])
@@ -714,7 +728,7 @@ class LLMDiagnosisTest(unittest.TestCase):
                 _make_fake_client([only_tool, only_tool]),
                 config=DiagnosisConfig(max_lead_steps=2),
             )
-            rep_exhaust = diag_exhaust(case, None, 1, Budget(max_tool_calls=5))
+            rep_exhaust = diag_exhaust(case, None, 1, Budget())
             self.assertEqual(rep_exhaust.status, "needs_evidence")
             self.assertEqual(rep_exhaust.usage.tool_calls, 1)
             self.assertTrue(any("上限" in q for q in rep_exhaust.open_questions))
@@ -782,7 +796,7 @@ class LLMDiagnosisTest(unittest.TestCase):
                 _make_fake_client([lead_dispatch, sub_over_request, sub_final, lead_final]),
                 config=DiagnosisConfig(enable_subagents=True, subagent_max_tool_calls=2),
             )
-            rep_cap = diag_cap(case, None, 1, Budget(max_tool_calls=10))
+            rep_cap = diag_cap(case, None, 1, Budget())
             self.assertEqual(rep_cap.status, "ready")
             self.assertEqual(rep_cap.usage.tool_calls, 2)
 
@@ -862,11 +876,246 @@ class LLMDiagnosisTest(unittest.TestCase):
                 )
 
             graph = build_graph(lambda: case, graph_diag, fake_patcher, fake_check, verify_candidate)
-            state = graph.invoke({"budget": Budget(max_attempts=3, max_tool_calls=15)})
+            state = graph.invoke({"budget": Budget(max_loops=3)})
             self.assertEqual(state["status"], "passed")
             self.assertEqual([r.version for r in state["analyses"]], [1, 2])
             self.assertGreater(len(state["analyses"][1].evidence_refs), len(state["analyses"][0].evidence_refs))
             self.assertEqual(_git_porcelain(root), "")
+
+    def test_diagnosis_forwards_model_timeout_and_recovers_on_timeout_error(self):
+        from unittest.mock import patch
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            commit = _create_c_git_repo(root)
+            case = _sample_case(root, commit)
+            tracer = MemoryTracer(capture_content=True)
+            recorded: list[list[dict[str, str]]] = []
+
+            step1 = json.dumps(
+                {
+                    "action": "tool_calls",
+                    "calls": [
+                        {"tool": "search_code", "args": {"pattern": "parse_count", "timeout": 180}},
+                    ],
+                }
+            )
+            step2 = json.dumps(
+                {
+                    "action": "tool_calls",
+                    "calls": [
+                        {"tool": "search_code", "args": {"pattern": "parse_count", "timeout": 300}},
+                    ],
+                }
+            )
+            step3 = json.dumps(
+                {
+                    "action": "final",
+                    "status": "ready",
+                    "claim": "parse_count 缺少上界校验 n <= MAX_ITEMS。",
+                    "evidence_refs": [
+                        {
+                            "evidence_id": "ev-t1",
+                            "kind": "source",
+                            "artifact_ref": "src/parser.c",
+                            "locator": "3-8",
+                            "summary": "缺少上界校验",
+                        }
+                    ],
+                    "repair_targets": ["src/parser.c:parse_count"],
+                    "preserve": ["parse_count(0) 返回 0。"],
+                },
+                ensure_ascii=False,
+            )
+
+            seen_timeouts: list[float] = []
+            from vulnfixloop import diagnosis as diag_mod
+
+            real_search = diag_mod.search_code
+
+            def flaky_search(repo_root, pattern, path_glob="", max_hits=50, *, timeout=120.0, tracer=None):
+                seen_timeouts.append(timeout)
+                if len(seen_timeouts) == 1:
+                    raise TimeoutError(f"search_code 执行超时（>{timeout:g}s）")
+                return real_search(
+                    repo_root, pattern, path_glob=path_glob, max_hits=max_hits, timeout=timeout, tracer=tracer
+                )
+
+            with patch("vulnfixloop.diagnosis.search_code", side_effect=flaky_search):
+                diag = LLMDiagnosis(
+                    _make_fake_client([step1, step2, step3], tracer=tracer, recorded_messages=recorded),
+                    tracer=tracer,
+                )
+                report = diag(case, None, 1, Budget())
+
+            self.assertEqual(report.status, "ready")
+            self.assertEqual(seen_timeouts, [180.0, 300.0])
+            self.assertIn("执行超时", recorded[1][-1]["content"])
+            self.assertIn("args.timeout", recorded[1][-1]["content"])
+
+    def test_public_behaviors_near_punctuation_mismatch_triggers_self_correction(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            commit = _create_c_git_repo(root)
+            case = _sample_case(root, commit)
+            recorded: list[list[dict[str, str]]] = []
+
+            missing_period = json.dumps(
+                {
+                    "action": "final",
+                    "status": "ready",
+                    "claim": "parse_count 缺少上界校验 n <= MAX_ITEMS。",
+                    "evidence_refs": [
+                        {
+                            "evidence_id": "ev-p1",
+                            "kind": "source",
+                            "artifact_ref": "src/parser.c",
+                            "locator": "3-8",
+                            "summary": "缺少上界校验",
+                        }
+                    ],
+                    "repair_targets": ["src/parser.c:parse_count"],
+                    "preserve": ["parse_count(0) 返回 0"],
+                },
+                ensure_ascii=False,
+            )
+            exact_match = json.dumps(
+                {
+                    "action": "final",
+                    "status": "ready",
+                    "claim": "parse_count 缺少上界校验 n <= MAX_ITEMS。",
+                    "evidence_refs": [
+                        {
+                            "evidence_id": "ev-p1",
+                            "kind": "source",
+                            "artifact_ref": "src/parser.c",
+                            "locator": "3-8",
+                            "summary": "缺少上界校验",
+                        }
+                    ],
+                    "repair_targets": ["src/parser.c:parse_count"],
+                    "preserve": ["parse_count(0) 返回 0。"],
+                },
+                ensure_ascii=False,
+            )
+
+            diag = LLMDiagnosis(
+                _make_fake_client([missing_period, exact_match], recorded_messages=recorded),
+                config=DiagnosisConfig(public_behaviors=("parse_count(0) 返回 0。",)),
+            )
+            report = diag(case, None, 1, Budget())
+
+            self.assertEqual(report.status, "ready")
+            self.assertEqual(report.preserve, ("parse_count(0) 返回 0。",))
+            self.assertEqual(len(recorded), 2)
+            self.assertIn("仅相差标点或空白", recorded[1][-1]["content"])
+
+    def test_rediagnosis_receives_prior_analyses_and_failed_diffs_via_graph(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            commit = _create_c_git_repo(root)
+            case = _sample_case(root, commit)
+            recorded: list[list[dict[str, str]]] = []
+            tracer = MemoryTracer()
+
+            v1_final = json.dumps(
+                {
+                    "action": "final",
+                    "status": "ready",
+                    "claim": "旧假设：仅 parse_count 缺少上界检查。",
+                    "evidence_refs": [
+                        {
+                            "evidence_id": "ev-h1",
+                            "kind": "source",
+                            "artifact_ref": "src/parser.c",
+                            "locator": "3-8",
+                            "summary": "parse_count 未校验 MAX_ITEMS",
+                        }
+                    ],
+                    "repair_targets": ["src/parser.c:parse_count"],
+                    "preserve": ["parse_count(0) 返回 0。"],
+                },
+                ensure_ascii=False,
+            )
+            v2_final = json.dumps(
+                {
+                    "action": "final",
+                    "status": "ready",
+                    "claim": "修正假设：process_batch 与 parse_count 均需校验上限。",
+                    "evidence_refs": [
+                        {
+                            "evidence_id": "ev-h2",
+                            "kind": "source",
+                            "artifact_ref": "src/caller.c",
+                            "locator": "1-6",
+                            "summary": "process_batch 直接透传未校验计数",
+                        }
+                    ],
+                    "repair_targets": ["src/caller.c:process_batch", "src/parser.c:parse_count"],
+                    "preserve": ["parse_count(0) 返回 0。"],
+                },
+                ensure_ascii=False,
+            )
+
+            diag = LLMDiagnosis(
+                _make_fake_client([v1_final, v2_final], tracer=tracer, recorded_messages=recorded),
+                tracer=tracer,
+            )
+            v1_diff = "--- a/src/parser.c\n+++ b/src/parser.c\n@@ -4 +4 @@\n-    return n;\n+    return n > 10 ? -1 : n;\n"
+            v2_diff = "--- a/src/caller.c\n+++ b/src/caller.c\n@@ -4 +4 @@\n-    return parse_count(n);\n+    return n > MAX_ITEMS ? -1 : parse_count(n);\n"
+
+            def fake_patcher(c, rc, fb, b):
+                del fb, b
+                return PatchCandidate(
+                    c.case_id,
+                    c.base_commit,
+                    rc.version,
+                    v1_diff if rc.version == 1 else v2_diff,
+                )
+
+            def fake_check(c, cand, attempt):
+                del c
+                base = (
+                    ExecutionRecord(cand.patch_id, "apply", "ok", "none", "git-apply", 0, 5, "l#0", "ok"),
+                    ExecutionRecord(cand.patch_id, "build", "ok", "none", "secb-build", 0, 10, "l#1", "ok"),
+                )
+                if attempt == 1:
+                    return (
+                        *base,
+                        ExecutionRecord(
+                            cand.patch_id,
+                            "repro",
+                            "error",
+                            "sanitizer_triggered",
+                            "orig-poc",
+                            1,
+                            10,
+                            "l#2",
+                            "ASAN crash shifted to process_batch at src/caller.c:5",
+                        ),
+                    )
+                return (
+                    *base,
+                    ExecutionRecord(cand.patch_id, "repro", "ok", "none", "orig-poc", 0, 10, "l#2", "blocked"),
+                    ExecutionRecord(cand.patch_id, "functional", "ok", "none", "allow-zero", 0, 10, "l#3", "ok"),
+                )
+
+            graph = build_graph(lambda: case, diag, fake_patcher, fake_check, verify_candidate, tracer=tracer)
+            state = graph.invoke({"budget": Budget(max_loops=3)})
+
+            self.assertEqual(state["status"], "passed")
+            self.assertEqual(len(recorded), 2)
+            # v1 首次诊断无历史区块；v2 重诊断必须收到 v1 根因假设、证据与 attempt-01 失败 diff 及崩溃摘要
+            self.assertNotIn("历史诊断与失败尝试上下文", recorded[0][1]["content"])
+            v2_prompt = recorded[1][1]["content"]
+            self.assertIn("历史诊断与失败尝试上下文", v2_prompt)
+            self.assertIn("旧假设：仅 parse_count 缺少上界检查。", v2_prompt)
+            self.assertIn("return n > 10 ? -1 : n;", v2_prompt)
+            self.assertIn("process_batch at src/caller.c:5", v2_prompt)
+            diag_spans = [e for e in tracer.events if e["name"] == "diagnosis.analyze"]
+            self.assertEqual(diag_spans[0]["input"]["prior_analyses_count"], 0)
+            self.assertEqual(diag_spans[1]["input"]["prior_analyses_count"], 1)
+            self.assertEqual(diag_spans[1]["input"]["prior_rounds_count"], 1)
 
 
 if __name__ == "__main__":

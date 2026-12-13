@@ -19,6 +19,7 @@ from .contracts import (
     ExecutionStatus,
     PatchCandidate,
     ReasonCode,
+    RegressionTestSuite,
 )
 
 # Sanitizer detection patterns (aligned with SEC-Bench evaluator utils.py)
@@ -767,6 +768,7 @@ class SecBenchDockerHarness:
         auto_gcc_fallback: bool = True,
         dev_smoke_commands: Sequence[tuple[str, str]] = (),
         dev_functional_inputs: Sequence[Path | str | tuple[str, Path | str]] = (),
+        regression_adapters: Sequence[tuple[str, str]] = (),
         command_runner: CommandRunner | None = None,
     ) -> None:
         self.public_dir = Path(public_dir)
@@ -785,6 +787,9 @@ class SecBenchDockerHarness:
         self.auto_gcc_fallback = auto_gcc_fallback
         self.dev_smoke_commands = tuple(dev_smoke_commands)
         self.dev_functional_inputs = tuple(dev_functional_inputs)
+        self.regression_adapters = {key: shlex.split(command) for key, command in regression_adapters}
+        if len(self.regression_adapters) != len(regression_adapters) or not all(self.regression_adapters.values()):
+            raise ValueError("回归适配器 ID 重复或程序为空")
         self._command_runner: CommandRunner = command_runner or _default_command_runner
 
     def _read_private_meta(self) -> dict:
@@ -1238,6 +1243,7 @@ class SecBenchDockerHarness:
             duration_ms=total_ms,
             log_ref=log_ref,
             detail=detail,
+            stdout_sha256=sha256(res.stdout.encode()).hexdigest() if stage == "functional" else None,
         )
 
     def run_raw_input(
@@ -1329,11 +1335,23 @@ class SecBenchDockerHarness:
             normalized.append((check_id, path))
         return normalized
 
+    @property
+    def static_check_ids(self) -> tuple[str, ...]:
+        inputs = self._normalize_input_items(self.dev_functional_inputs, "dev-")
+        return tuple(key for key, _ in (*self.dev_smoke_commands, *inputs))
+
     def check_candidate(
-        self, case: CaseInput, candidate: PatchCandidate, attempt: int
+        self, case: CaseInput, candidate: PatchCandidate, attempt: int,
+        *, regression_suite: RegressionTestSuite | None = None,
     ) -> tuple[ExecutionRecord, ...]:
         if (candidate.case_id, candidate.base_commit) != (case.case_id, case.base_commit):
             raise ValueError("候选补丁与案例基线不匹配")
+        if regression_suite and (
+            regression_suite.case_id != case.case_id or regression_suite.base_commit != case.base_commit
+            or regression_suite.root_cause_version != candidate.root_cause_version
+            or regression_suite.static_ids != self.static_check_ids
+        ):
+            raise ValueError("回归套件与候选或静态检查不匹配")
 
         try:
             env = self.setup(case.case_id, attempt=attempt)
@@ -1408,6 +1426,19 @@ class SecBenchDockerHarness:
                 if func_rec.reason_code == "infra_error":
                     return tuple(records)
 
+            if regression_suite:
+                for test in regression_suite.tests:
+                    if not test.adapter_id:
+                        continue
+                    argv = self.regression_adapters[test.adapter_id]
+                    result = self.run_input(
+                        env, candidate.patch_id, "functional", None, test.test_id,
+                        timeout_s=self.repro_timeout_s,
+                        command_override=shlex.join([*argv, test.input_value]),
+                    )
+                    records.append(result)
+                    if result.reason_code == "infra_error":
+                        break
             return tuple(records)
         finally:
             self.cleanup(env)
