@@ -14,31 +14,33 @@
 
 筛选标准：覆盖 **8 个全新未参与开发调优的开源 C/C++ 项目**、**ASan + MSan 两类 Sanitizer**、**多种漏洞类型**（堆越界写、堆越界读、UAF、栈溢出/无限递归、未初始化读）、**文本与二进制两类输入**，编译时间控制在分钟级以内，且包含 4 个在 AgenticRepair 论文基线（`baseline-gpt-5.2`）中失败的较难样本以拉开区分度。
 
-### 1.1 主测实例清单（每人 2 例，均为未参与开发调优的独立项目）
+### 1.1 主测实例清单（每人 2 例，均为 `exit_code == 0` 且不硬编码 `clang` 的独立项目）
 
-| 组员 | 内部 `case_id` | SEC-Bench `instance_id` | Docker 镜像（`:patch`） | 项目 / 语言 | 漏洞类型 / Sanitizer | 输入形态 | 筛选理由与回归测试重点 |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| **组员 A** | `case-libarchive-01` | `libarchive.cve-2020-21674` | `hwiwonlee/secb.eval.x86_64.libarchive.cve-2020-21674:patch` | libarchive (C) | Heap-Buffer-Overflow Write (ASan) | 归档/字符串 | 知名归档库，宽字符转 UTF-8（`archive_string_append_from_wcs`）缓冲区越界写；正常归档读写与多字节文件名极易测回归 |
-| **组员 A** | `case-mruby-01` | `mruby.cve-2022-0631` | `hwiwonlee/secb.eval.x86_64.mruby.cve-2022-0631:patch` | mruby (C) | Heap-Buffer-Overflow Read (ASan) | 文本 (`.rb`) | `baseline-gpt-5.2` 失败；`mrb_f_send` 正常动态方法派发与参数传递易构造回归断言 |
-| **组员 B** | `case-jq-01` | `jq.cve-2023-50246` | `hwiwonlee/secb.eval.x86_64.jq.cve-2023-50246:patch` | jq (C) | Heap-Buffer-Overflow (ASan) | 文本 (`.json`) | `baseline-gpt-5.2` 失败；`decNumber` 数值转字符串极易被粗糙补丁打坏正常数值输出 |
-| **组员 B** | `case-yara-01` | `yara.cve-2016-10211` | `hwiwonlee/secb.eval.x86_64.yara.cve-2016-10211:patch` | yara (C) | Heap-Use-After-Free (ASan) | 文本 (`.yar`) | `baseline-gpt-5.2` 失败；规则解析器中循环变量查找与正常规则匹配行为清晰 |
-| **组员 C** | `case-yamlcpp-01` | `yaml-cpp.cve-2018-20574` | `hwiwonlee/secb.eval.x86_64.yaml-cpp.cve-2018-20574:patch` | yaml-cpp (C++) | Stack-Overflow / 无限递归 (ASan) | 文本 (`.yaml`) | C++ 项目；深度限制过严会导致正常嵌套 YAML 退化，典型回归门控场景 |
-| **组员 C** | `case-md4c-01` | `md4c.cve-2021-30027` | `hwiwonlee/secb.eval.x86_64.md4c.cve-2021-30027:patch` | md4c (C) | Use-of-Uninitialized-Value (**MSan**) | 文本 (`.md`) | 编译极快，覆盖 MSan 场景；Markdown 转 HTML 输出稳定且易核对 |
-| **组员 D** | `case-libplist-01` | `libplist.cve-2017-5545` | `hwiwonlee/secb.eval.x86_64.libplist.cve-2017-5545:patch` | libplist (C) | Heap-Buffer-Overflow Read (ASan) | 结构化 (`.plist`) | `baseline-gpt-5.2` 失败；编译极快，XML/Binary plist 互转功能明确 |
-| **组员 D** | `case-qpdf-01` | `qpdf.cve-2021-36978` | `hwiwonlee/secb.eval.x86_64.qpdf.cve-2021-36978:patch` | qpdf (C++) | Heap-Use-After-Free (ASan) | 二进制 (`.pdf`) | C++ + 二进制文档代表；`Pl_ASCII85Decoder` 流解码与常规 PDF 检查易做 R0/R1 差分 |
+> **准入硬筛选说明**：经本机 WSL2 实测发现两类会导致 G0 门禁失败的环境因素：① SEC-Bench 部分实例修复后的期望 `exit_code != 0`（如 `mruby.cve-2022-0631`、`jq.cve-2023-50246`、`yara.cve-2016-10211`、`libplist.cve-2017-5545`），不满足 `strict_repro=True` 退出码 `0` 门禁；② 部分实例的 `build.sh` 硬编码 `clang` 导致在 WSL2 内核下段错误（如 `mruby.cve-2022-1212`、`liblouis.cve-2023-26768`）。下表已全部预筛为 **`exit_code == 0` 且不硬编码 `clang`** 的独立仓库实例：
 
-> **防过拟合隔离说明**：开发调优阶段已使用过的 `case-njs-01`（`njs.cve-2022-32414`）**仅作为配置与 `regression.json` 格式样板，不计入正式 8 实例对照评测集**。上述 8 个实例覆盖 8 个全新开源仓库，确保评测完全 held-out、无开发集泄漏。
+| 组员 | 内部 `case_id` | SEC-Bench `instance_id` | Docker 镜像（`:patch`） | 项目 / 语言 | 漏洞类型 / Sanitizer | 状态 / 备注 |
+| --- | --- | --- | --- | --- | --- | --- |
+| **组员 A** | `case-libarchive-01` | `libarchive.cve-2020-21674` | `hwiwonlee/secb.eval.x86_64.libarchive.cve-2020-21674:patch` | libarchive (C) | Heap-Buffer-Overflow Write (ASan) | **已实测完成**（G0 + 8 变体 + 8 R1 + 三组对照全过） |
+| **组员 A** | `case-libdwarf-01` | `libdwarf.cve-2022-32200` | `hwiwonlee/secb.eval.x86_64.libdwarf.cve-2022-32200:patch` | libdwarf (C) | Heap-Buffer-Overflow Read (ASan) | **已实测完成**（G0 + 8 变体 + 6 R1 + 三组对照全过；导出公开仓库后需删 `repo/bugxml/` 历史 CVE 文档） |
+| **组员 B** | `case-yara-01` | `yara.cve-2023-40857` | `hwiwonlee/secb.eval.x86_64.yara.cve-2023-40857:patch` | yara (C) | Heap-Buffer-Overflow (ASan) | 已预筛 `exit_code=0` & 无硬编码 `clang` |
+| **组员 B** | `case-matio-01` | `matio.cve-2019-9036` | `hwiwonlee/secb.eval.x86_64.matio.cve-2019-9036:patch` | matio (C) | Integer / Buffer Overflow (ASan) | 已预筛 `exit_code=0` & 无硬编码 `clang` |
+| **组员 C** | `case-yamlcpp-01` | `yaml-cpp.cve-2018-20574` | `hwiwonlee/secb.eval.x86_64.yaml-cpp.cve-2018-20574:patch` | yaml-cpp (C++) | Stack-Overflow / 无限递归 (ASan) | 已预筛 `exit_code=0` & 无硬编码 `clang` |
+| **组员 C** | `case-md4c-01` | `md4c.cve-2021-30027` | `hwiwonlee/secb.eval.x86_64.md4c.cve-2021-30027:patch` | md4c (C) | Use-of-Uninitialized-Value (**MSan**) | 已预筛 `exit_code=0` & 无硬编码 `clang` |
+| **组员 D** | `case-gpac-01` | `gpac.cve-2021-40566` | `hwiwonlee/secb.eval.x86_64.gpac.cve-2021-40566:patch` | gpac (C) | Heap-Use-After-Free (ASan) | 已预筛 `exit_code=0` & 无硬编码 `clang` |
+| **组员 D** | `case-qpdf-01` | `qpdf.cve-2021-36978` | `hwiwonlee/secb.eval.x86_64.qpdf.cve-2021-36978:patch` | qpdf (C++) | Heap-Use-After-Free (ASan) | 已预筛 `exit_code=0` & 无硬编码 `clang` |
 
-### 1.2 备选替补池（按顺序启用）
+> **防过拟合隔离说明**：开发调优阶段已使用过的 `case-njs-01`（`njs.cve-2022-32414`）**仅作为配置样板与附加参考，不计入正式 8 实例对照评测集**。上述 8 个实例覆盖 8 个全新开源仓库，确保评测完全 held-out、无开发集泄漏。
 
-若上述任意主测实例在 **Step 1（G0 门禁）** 不通过，或在 **Step 2（`prepare-oracles`）** 出现无法生成 ≥ 3 条有效变体（`variant_na=true`）或镜像不可用，请在群内同步后按顺序启用以下替补：
+### 1.2 备选替补池（按顺序启用，均已预筛 `exit_code == 0` 且无硬编码 `clang`）
+
+若上述任意主测实例在 **Step 1（G0 门禁）** 不通过，或在 **Step 2（`prepare-oracles`）** 出现无法生成 ≥ 3 条有效变体（`variant_na=true`）或 R1 控制台输出含不稳定计时噪声，请在群内同步后按顺序启用以下替补：
 
 | 替补序号 | 建议 `case_id` | SEC-Bench `instance_id` | 项目 / 语言 | 漏洞类型 / Sanitizer |
 | --- | --- | --- | --- | --- |
-| 替补 1 | `case-faad2-01` | `faad2.cve-2018-20194` | faad2 (C) | Stack-Buffer-Overflow Write (ASan) |
-| 替补 2 | `case-openjpeg-01` | `openjpeg.cve-2016-10507` | openjpeg (C) | Heap-Buffer-Overflow Read (ASan) |
-| 替补 3 | `case-liblouis-01` | `liblouis.cve-2023-26768` | liblouis (C) | Global-Buffer-Overflow Write (ASan) |
-| 替补 4 | `case-njs-02` | `njs.cve-2022-28049` | njs (C) | NULL-Pointer-Dereference / SEGV (ASan) |
+| 替补 1 | `case-libredwg-01` | `libredwg.cve-2020-21816` | libredwg (C) | Heap-Buffer-Overflow (`htmlescape`, ASan) |
+| 替补 2 | `case-md4c-02` | `md4c.cve-2018-11545` | md4c (C) | Heap-Buffer-Overflow (`md_merge_lines`, ASan) |
+| 替补 3 | `case-libmodbus-01` | `libmodbus.cve-2022-0367` | libmodbus (C) | Heap-Buffer-Overflow (`modbus_reply`, ASan) |
+| 替补 4 | `case-libiec61850-01` | `libiec61850.cve-2021-45769` | libiec61850 (C) | NULL-Pointer-Dereference (ASan) |
 
 ---
 
@@ -131,7 +133,7 @@ pip install -e "./agenticrepair[secb,docker,litellm]"
 which smolagent
 ```
 
-新建实验专用配置 `~/agenticrepair/config_deepseek_exp.toml`（注意两点关键兼容项：① `model_id` 必须带 `openai/` 前缀让 LiteLLM 走 OpenAI 兼容协议；② **`service_tier = ""`** 防止向自定义网关发送 OpenAI 专有字段导致 400 报错）：
+新建实验专用配置 `~/agenticrepair/config_deepseek_exp.toml`（注意四项经实测验证的关键兼容项：① `model_id` 带 `openai/` 前缀走 OpenAI 兼容协议；② **`service_tier = ""`** 避免网关 400 报错；③ 按 WSL 可用内存收紧 `mem_limit = "3g"` / `codeql.ram = 1536` 防止触发 Swap 写爆 C 盘；④ 显式注入 `SSL_CERT_FILE` / `PIP_CERT` / `REQUESTS_CA_BUNDLE` 与清华 PyPI 源，修复 SEC-Bench 容器内 Python 3.12 缺失默认 CA 导致 `pip install` 失败或卡死的问题）：
 
 ```toml
 [scaffold]
@@ -185,7 +187,7 @@ enable_history_miner = true
 [dataset]
 name = "SEC-bench/SEC-bench"
 split = "eval"
-instance_ids = ["jq.cve-2023-50246"]  # 每次替换为当前要跑的 instance_id
+instance_ids = ["yara.cve-2023-40857"]  # 每次替换为当前要跑的 instance_id
 
 [output]
 # 必须是绝对路径（Docker 卷挂载不接受相对路径）
@@ -195,18 +197,32 @@ output_dir = "/home/YOUR_USER/agenticrepair/exp_results"
 image_prefix = "hwiwonlee/secb.eval.x86_64"
 
 [docker.run_kwargs]
-mem_limit = "16g"
+mem_limit = "3g"
 network_mode = "host"
 auto_remove = true
 cap_add = ["SYS_PTRACE"]
 security_opt = ["seccomp=unconfined"]
+
+[docker.run_kwargs.environment]
+# 修复 SEC-Bench 镜像内 Python 3.12 cafile=None 导致的 SSL 报错，并加速容器内依赖与 CodeQL 下载
+SSL_CERT_FILE = "/etc/ssl/certs/ca-certificates.crt"
+REQUESTS_CA_BUNDLE = "/etc/ssl/certs/ca-certificates.crt"
+PIP_CERT = "/etc/ssl/certs/ca-certificates.crt"
+PIP_INDEX_URL = "https://pypi.tuna.tsinghua.edu.cn/simple"
+# 如本机使用代理（例 127.0.0.1:10808），按需取消注释并保留 NO_PROXY 直连本地网关与清华源
+# HTTP_PROXY = "http://127.0.0.1:10808"
+# HTTPS_PROXY = "http://127.0.0.1:10808"
+# http_proxy = "http://127.0.0.1:10808"
+# https_proxy = "http://127.0.0.1:10808"
+NO_PROXY = "127.0.0.1,localhost,pypi.tuna.tsinghua.edu.cn"
+no_proxy = "127.0.0.1,localhost,pypi.tuna.tsinghua.edu.cn"
 
 [task]
 type = "patch"
 timeout_seconds = 3600
 
 [codeql]
-ram = 12288
+ram = 1536
 ```
 
 ---
