@@ -1,5 +1,10 @@
 # 组员 D 实验记录：SEC-Bench 两案例 × 三组 Agent
 
+> **上游规范更新（2026-12-14 13:26，main `1b4ea2c`）**：`EXPERIMENT.md` 重新预筛后，组员 D 的主测案例调整为
+> `case-gpac-01`（`gpac.cve-2021-40566`）与 `case-qpdf-01`；`case-libplist-01` 因修复后期望 `exit_code != 0` 被移出主清单，
+> 原替补池整体更换（`case-liblouis-01` 不再使用）。本文 §2–§3 是旧清单下的实测记录；`qpdf-01` 的三组结果在新清单下仍然有效。
+> 新清单下 `gpac-01` 的进展见 §7。
+
 > 本文件只记录公开可复现信息；`gold.diff`、`meta.json`、`oracles/`、`runs/` 等私有评测素材不进入 Git。
 > 实验日期：2026-12-13 ~ 2026-12-14。模型与网关：magpie（`http://127.0.0.1:3425/v1`）+ Command Code Go 计划。
 
@@ -92,3 +97,11 @@ cd ~/agenticrepair && HF_ENDPOINT=https://hf-mirror.com .venv/bin/smolagent secb
 
 - 私有评测工件（`runs/eval/`、`oracles/`、`data/private/`、AgenticRepair 轨迹与补丁）仅保存在评测机本地，
   不进入 Git；组员 D 已打包到评测机 `D:\VulnFixLoopData\delivery-D-*` 供组长合并。
+
+## 7. 上游规范更新后（2026-12-14）的 D 任务进展
+
+- 主案例改为 `case-gpac-01`（`gpac.cve-2021-40566`）+ `case-qpdf-01`；`qpdf-01` 三组结果见 §3，可直接复用。
+- `gpac-01` 零 LLM 准入：镜像已拉取，公开/私有双视图已生成并通过 `verify_public_view_isolation`（返回 `[]`），
+  **G0 已通过**（空补丁 `sanitizer_triggered`，`gold.diff` 判 `blocked`）；阶段 0 oracle 与公开 R0/regression 配置进行中。
+- 上游另有未合并分支 `fix/expected-repro-exit`（为 `exit_code != 0` 的实例放宽 repro 判据），与 gpac/qpdf 的 `exit_code=0` 无冲突。
+- 模型额度：Command Code Go 计划周窗口已用约 93%（约 46 小时后重置），三组完整实验（尤其 AgenticRepair）需组长确认额度或等待重置。
