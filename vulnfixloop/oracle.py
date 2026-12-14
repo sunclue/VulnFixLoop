@@ -870,6 +870,9 @@ _TMP_PATH_RE = re.compile(
     r"(?:(?:/private)?/var/(?:tmp|folders)/[^\s'\":,;)\]]+|/tmp/[^\s'\":,;)\]]+|[A-Za-z]:\\(?:Users\\[^\\\s]+\\AppData\\Local\\Temp|Temp)\\[^\s'\":,;)\]]+)"
 )
 
+_LF_SEED_RE = re.compile(r"(?m)^(INFO: Seed: )\d+\s*$")
+_LF_ELAPSED_RE = re.compile(r"\bin -?\d+ ms\b")
+
 
 def normalize_output(text: str) -> str:
     """归一化程序 stdout/stderr，剥离内存地址、时间戳、PID 与临时路径噪声。"""
@@ -883,6 +886,8 @@ def normalize_output(text: str) -> str:
     norm = _SAN_PID_RE.sub("==<PID>==", norm)
     norm = _PID_KV_RE.sub(lambda m: f"{m.group(1)}{m.group(2)}<PID>", norm)
     norm = _HEX_ADDR_RE.sub("<ADDR>", norm)
+    norm = _LF_SEED_RE.sub(r"\1<SEED>", norm)
+    norm = _LF_ELAPSED_RE.sub("in <TIME> ms", norm)
     return "\n".join(line.rstrip() for line in norm.split("\n")).strip()
 
 

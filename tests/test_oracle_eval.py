@@ -301,6 +301,13 @@ class OraclePairFilterAndRegressionTest(unittest.TestCase):
         self.assertIn("<ADDR>", normalized)
         self.assertIn("<TMP_PATH>", normalized)
 
+        fuzz = "INFO: Seed: 3957583942\nExecuted /testcase/poc in -5242 ms\n"
+        fuzz_norm = normalize_output(fuzz)
+        self.assertNotIn("3957583942", fuzz_norm)
+        self.assertNotIn("-5242", fuzz_norm)
+        self.assertIn("<SEED>", fuzz_norm)
+        self.assertIn("in <TIME> ms", fuzz_norm)
+
     def test_r0_smoke_and_r1_regression_diff(self):
         smoke_ok = evaluate_r0_smoke([RunExecution(0), RunExecution(1, None)])
         self.assertTrue(smoke_ok.passed)
