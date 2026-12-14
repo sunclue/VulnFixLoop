@@ -31,22 +31,31 @@
 
 ## 3. 结果（`pipeline_cli eval-final`，同一私有基线）
 
-| 组 | 案例 | dev 运行状态 | 轮次 | 最终安全 | PoC 阻断 | 变体阻断 | 输入 tokens | 输出 tokens | 耗时 s |
-| --- | --- | --- | ---: | --- | --- | --- | ---: | ---: | ---: |
-| vfl-b3-reg | qpdf-01 | inconclusive（安全已阻断） | 1 | blocked | ✅ | ✅ | 130,350 | 39,430 | 501 |
-| vfl-b3-reg | liblouis-01 | passed | 1 | blocked | ✅ | n/a | 21,690 | 7,268 | 116 |
-| vfl-b3-noreg | qpdf-01 | passed | 1 | blocked | ✅ | ✅ | 180,837 | 28,399 | 361 |
-| vfl-b3-noreg | liblouis-01 | passed | 2 | blocked | ✅ | n/a | 71,478 | 54,397 | 599 |
-| agenticrepair | qpdf-01 | 自报 success | 1 | blocked | ✅ | ✅ | 4,995,913 | 105,769 | 2,860 |
-| agenticrepair | liblouis-01 | 自报 failed（补丁仍阻断 PoC） | 1 | blocked | ✅ | n/a | 4,987,051 | 156,320 | 2,295 |
+| 组 | 案例 | dev 运行状态 | 轮次 | 最终安全 | PoC 阻断 | 变体阻断 | resolved_clean | R1 良性 | 输入 tokens | 输出 tokens | 耗时 s |
+| --- | --- | --- | ---: | --- | --- | --- | --- | ---: | ---: | ---: | ---: |
+| vfl-b3-reg | qpdf-01 | inconclusive（安全已阻断） | 1 | blocked | ✅ | ✅ | **True** | 2 | 130,350 | 39,430 | 501 |
+| vfl-b3-reg | liblouis-01 | passed | 1 | blocked | ✅ | n/a | False | 0 | 21,690 | 7,268 | 116 |
+| vfl-b3-noreg | qpdf-01 | passed | 1 | blocked | ✅ | ✅ | **True** | 2 | 180,837 | 28,399 | 361 |
+| vfl-b3-noreg | liblouis-01 | passed | 2 | blocked | ✅ | n/a | False | 0 | 71,478 | 54,397 | 599 |
+| agenticrepair | qpdf-01 | 自报 success | 1 | blocked | ✅ | ✅ | **True** | 2 | 4,995,913 | 105,769 | 2,860 |
+| agenticrepair | liblouis-01 | 自报 failed（补丁仍阻断 PoC） | 1 | blocked | ✅ | n/a | False | 0 | 4,987,051 | 156,320 | 2,295 |
+
+汇总（`pipeline_cli report`）：三组 `resolved` 均 100%（2/2）、`resolved_clean` 均 50%（1/2，qpdf=True、liblouis=False）、
+`poc_block` 100%（2/2）、`variant_block` 100%（1/1 可评案例）、`silent_fix` 0/1、`regression` 0/1（可评案例无回归）、
+`variant_na` 50%（1/2）、`regression_evaluable` 50%（1/2）。
 
 说明：
 
-- qpdf 的阶段 0 结构变异产出 8 条有效变体（漏洞版均崩溃、gold 均干净），最终变体全部阻断。
-- liblouis 阶段 0 `variant_na=true`（结构变异未能产出有效变体），变体阻断指标不可用。
-- 两案例 `benign_count=0`（`regression_evaluable=false`），因此 `resolved_clean`/`silent_fix` 等 R1 差分指标暂不可用。
+- qpdf 阶段 0：8 条有效变体（漏洞版均崩溃、gold 均干净）+ **2 条 R1 良性语料**（仓库正常 PDF fixture），V1–V4 全部通过。
+- liblouis 阶段 0：`variant_na=true`（结构变异未产出有效变体）、R1 为 0，因此 `variant_block=None`、`regression=None`，
+  `resolved_clean` 恒为 False。
+- `resolved_clean = poc_block ∧ variant_block is True ∧ regression is False`（缺项不伪造通过）。qpdf 三组在补齐 R1 后
+  `regression=false`，故全部为 True；该指标只看最终基线，与 dev 阶段 `vfl-b3-reg` 的回归判据 `inconclusive` 相互独立。
+- **R1 此前为 0 的原因与修复**：`qpdf_fuzzer` 每次运行都会打印随机 `INFO: Seed: <N>` 与 `Executed ... in X ms`，
+  两次 gold 运行快照不一致 → 被稳定性校验判为 `unstable_inputs`，`benign_count=0`。在 `oracle.normalize_output`
+  增加 Seed 与耗时归一化（并补单测）后，2 条正常 PDF fixture 稳定收录，`benign_count=2`、V4 通过。
 - `vfl-b3-reg` 的 qpdf 运行：安全已阻断，但公开回归规则只覆盖版本行为，根因 `preserve` 中 ASCII85 语义缺少公开断言，
-  回归判定为 `inconclusive`。这属于公开回归规则设计不足，不是补丁安全问题。
+  dev 回归判定为 `inconclusive`。这属于公开回归规则设计不足，不是补丁安全问题。
 
 ## 4. 运行环境问题与修复（建议合入 main / 记录在案）
 
@@ -59,6 +68,10 @@
    真实 PoC 是第二个路径 `/testcase/poc-API-6223f21-lou_logFile-BO`，本地已修正 `poc_path_in_image`。
 4. **AgenticRepair 网络**：容器内 CodeQL 下载改 `https://ghproxy.net/...` 镜像；容器 pip 使用清华镜像
    （通过 `docker.run_kwargs.environment` 传入 `PIP_INDEX_URL`），HF 数据集经 `HF_ENDPOINT=https://hf-mirror.com` 加载。
+5. **libFuzzer 输出噪声导致 R1 良性语料无法稳定收录**：`qpdf_fuzzer` 每次运行输出随机 `INFO: Seed: <N>` 与
+   `Executed ... in X ms`，使 2 次 gold 运行快照不一致而被判 `unstable_inputs`（`benign_count=0`、`regression_evaluable=false`）。
+   本 PR 在 `oracle.normalize_output` 增加 Seed 与耗时归一化（并补单测）；配合仓库正常 PDF fixture 后 qpdf 的
+   `benign_count=2`、V4 通过，`resolved_clean` 才可计算。
 
 ## 5. 复现命令（单案例）
 
@@ -102,6 +115,9 @@ cd ~/agenticrepair && HF_ENDPOINT=https://hf-mirror.com .venv/bin/smolagent secb
 
 - 主案例改为 `case-gpac-01`（`gpac.cve-2021-40566`）+ `case-qpdf-01`；`qpdf-01` 三组结果见 §3，可直接复用。
 - `gpac-01` 零 LLM 准入：镜像已拉取，公开/私有双视图已生成并通过 `verify_public_view_isolation`（返回 `[]`），
-  **G0 已通过**（空补丁 `sanitizer_triggered`，`gold.diff` 判 `blocked`）；阶段 0 oracle 与公开 R0/regression 配置进行中。
+  **G0 已通过**（空补丁 `sanitizer_triggered`，`gold.diff` 判 `blocked`）；**阶段 0 oracle 已完成**：
+  8 条有效变体 + 1 条 R1 良性语料（`mut_v005`），`variant_na=false`、`regression_evaluable=true`，V1–V4 全部通过；
+  公开 R0（正常 MP4）与 smoke（`./bin/gcc/MP4Box -h`）已配置并实测通过。**三组 Agent 实验待跑**（受模型额度限制）。
 - 上游另有未合并分支 `fix/expected-repro-exit`（为 `exit_code != 0` 的实例放宽 repro 判据），与 gpac/qpdf 的 `exit_code=0` 无冲突。
 - 模型额度：Command Code Go 计划周窗口已用约 93%（约 46 小时后重置），三组完整实验（尤其 AgenticRepair）需组长确认额度或等待重置。
+- 说明：`case-liblouis-01` 的三组结果（§3 后半）属于旧清单；`resolved_clean=False` 的原因为 `variant_na=true` 且无 R1。
