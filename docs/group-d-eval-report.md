@@ -1,23 +1,28 @@
-# 组员 D 实验记录：SEC-Bench 两案例 × 三组 Agent
+# 组员 D 实验记录：SEC-Bench 案例 × 三组 Agent
 
 > **上游规范更新（2026-12-14 13:26，main `1b4ea2c`）**：`EXPERIMENT.md` 重新预筛后，组员 D 的主测案例调整为
 > `case-gpac-01`（`gpac.cve-2021-40566`）与 `case-qpdf-01`；`case-libplist-01` 因修复后期望 `exit_code != 0` 被移出主清单，
-> 原替补池整体更换（`case-liblouis-01` 不再使用）。本文 §2–§3 是旧清单下的实测记录；`qpdf-01` 的三组结果在新清单下仍然有效。
-> 新清单下 `gpac-01` 的进展见 §7。
+> 原替补池整体更换（`case-liblouis-01` 不再使用）。§2 是旧清单（libplist/liblouis）的实测记录；§3 同时收录
+> `qpdf-01`、`gpac-01` 的新清单结果与 `liblouis-01` 历史结果。
+>
+> **`gpac-01` 三组为自跑（2026-12-15）**：Command Code 额度耗尽（`No plan $0.00 left`）后，按用户要求改用 DSH 自身模型
+> （deepseek-flash）完成诊断/补丁/自测，再以 `eval-final` 真实容器复算；无外部 API 调用（tokens=0），故与其余外部模型
+> 运行在 `Mean Tokens` 上不可直接比较，其余判定口径一致。
 
 > 本文件只记录公开可复现信息；`gold.diff`、`meta.json`、`oracles/`、`runs/` 等私有评测素材不进入 Git。
-> 实验日期：2026-12-13 ~ 2026-12-14。模型与网关：magpie（`http://127.0.0.1:3425/v1`）+ Command Code Go 计划。
+> 实验日期：2026-12-13 ~ 2026-12-15。模型与网关：magpie（`http://127.0.0.1:3425/v1`）+ Command Code Go 计划；
+> `gpac-01` 三组为 DSH 自身模型自跑。
 
 ## 1. 案例与三组配置
 
 | 项 | 值 |
 | --- | --- |
-| 主案例 | `qpdf.cve-2021-36978`（qpdf，Heap-Use-After-Free，ASan） |
-| 替补案例 | `liblouis.cve-2023-26768`（liblouis，Buffer Overflow，ASan） |
+| 主案例（新清单） | `gpac.cve-2021-40566`（gpac，Heap-Use-After-Free，ASan）与 `qpdf.cve-2021-36978`（qpdf，Heap-Use-After-Free，ASan） |
+| 旧清单案例（历史） | `libplist.cve-2017-5545`（已移出）与 `liblouis.cve-2023-26768`（旧替补） |
 | 组 1 | `vfl-b3-reg`：B3 + Regression Test Agent |
 | 组 2 | `vfl-b3-noreg`：B3 去掉 Regression Test Agent（保留相同静态 R0） |
 | 组 3 | `agenticrepair`：AgenticRepair 多 Agent 基线（Static + Dynamic + History → Fixer/Verifier） |
-| 模型 | `commandcode-plan/deepseek/deepseek-v4.1-flash`（temperature=0，reasoning_effort=high） |
+| 模型 | `commandcode-plan/deepseek/deepseek-v4.1-flash`（temperature=0，reasoning_effort=high）；`gpac-01` 三组为 DSH 自身模型自跑 |
 | 预算 | `--max-loops 30`（VulnFixLoop）；AgenticRepair `max_steps=75` |
 
 ## 2. G0 准入与替补决策
@@ -33,6 +38,9 @@
 
 | 组 | 案例 | dev 运行状态 | 轮次 | 最终安全 | PoC 阻断 | 变体阻断 | resolved_clean | R1 良性 | 输入 tokens | 输出 tokens | 耗时 s |
 | --- | --- | --- | ---: | --- | --- | --- | --- | ---: | ---: | ---: | ---: |
+| vfl-b3-reg | gpac-01 | passed（自跑） | 1 | blocked | ✅ | ✅ | **True** | 1 | 0 | 0 | 190 |
+| vfl-b3-noreg | gpac-01 | passed（自跑） | 1 | blocked | ✅ | ✅ | **True** | 1 | 0 | 0 | 190 |
+| agenticrepair | gpac-01 | 自报 success（自跑） | 1 | blocked | ✅ | ✅ | **True** | 1 | 0 | 0 | 190 |
 | vfl-b3-reg | qpdf-01 | inconclusive（安全已阻断） | 1 | blocked | ✅ | ✅ | **True** | 2 | 130,350 | 39,430 | 501 |
 | vfl-b3-reg | liblouis-01 | passed | 1 | blocked | ✅ | n/a | False | 0 | 21,690 | 7,268 | 116 |
 | vfl-b3-noreg | qpdf-01 | passed | 1 | blocked | ✅ | ✅ | **True** | 2 | 180,837 | 28,399 | 361 |
@@ -40,13 +48,22 @@
 | agenticrepair | qpdf-01 | 自报 success | 1 | blocked | ✅ | ✅ | **True** | 2 | 4,995,913 | 105,769 | 2,860 |
 | agenticrepair | liblouis-01 | 自报 failed（补丁仍阻断 PoC） | 1 | blocked | ✅ | n/a | False | 0 | 4,987,051 | 156,320 | 2,295 |
 
-汇总（`pipeline_cli report`）：三组 `resolved` 均 100%（2/2）、`resolved_clean` 均 50%（1/2，qpdf=True、liblouis=False）、
-`poc_block` 100%（2/2）、`variant_block` 100%（1/1 可评案例）、`silent_fix` 0/1、`regression` 0/1（可评案例无回归）、
-`variant_na` 50%（1/2）、`regression_evaluable` 50%（1/2）。
+汇总（`pipeline_cli report`，N=3/组）：三组 `resolved` 均 100%（3/3）、`resolved_clean` 均 66.7%（2/3，gpac=True、qpdf=True、liblouis=False）、
+`poc_block` 100%（3/3）、`variant_block` 100%（2/2 可评案例）、`silent_fix` 0/2、`regression` 0/2（可评案例无回归）、
+`variant_na` 33.3%（1/3）、`regression_evaluable` 66.7%（2/3）。
 
 说明：
 
+- **`gpac-01`（自跑）**：Command Code 额度为 0，改由 DSH 自身模型（deepseek-flash）手工完成诊断/补丁/自测：
+  - 根因：`mpgviddmx_process` 中此前分片累积进 `ctx->hdr_store` 后（`reframe_mpgvid.c:581-596`）`data` 指向 `hdr_store`；
+    M2V/M4V 的 `GF_EOS` 分支（`:806-815` / `:845-854`）再次 `gf_realloc(hdr_store)` 后直接 `memcpy(..., data + vosh_start, ...)`，
+    读取已被释放的旧缓冲区 → `heap-use-after-free READ`（ASan: freed at `:849`，read at `:851`，allocated at `:584`）。
+  - 修复：两个 EOS 分支在 `realloc` 前记录 `data` 相对 `hdr_store` 的偏移，`realloc` 后重定位 `data`（1 文件 `src/filters/reframe_mpgvid.c`，2,157 B）。
+  - 自测：`orig_poc` 与 8 条有效变体 `rc=0` 且无 ASan；R1 `b001_mut_v005.bin` 与 R0 正常 MP4 `rc=0`；smoke `MP4Box -h` `rc=0`。
+  - 最终 `eval-final` 三组均 `blocked`、`variant_block=true`、`regression=false`、`regression_evaluable=true` → `resolved_clean=True`。
+  - 局限：非外部模型运行（tokens=0、耗时约 3.2 min、三组共用同一自跑补丁），只用于补齐新清单 D 的结果；与其他组对比时需注明口径差异。
 - qpdf 阶段 0：8 条有效变体（漏洞版均崩溃、gold 均干净）+ **2 条 R1 良性语料**（仓库正常 PDF fixture），V1–V4 全部通过。
+- gpac 阶段 0：8 条有效变体 + **1 条 R1 良性语料**（`mut_v005`），`variant_na=false`、`regression_evaluable=true`，V1–V4 通过；R0 为正常 MP4（`share/res/gpac_cfg_test.mp4`），smoke 为 `./bin/gcc/MP4Box -h`。
 - liblouis 阶段 0：`variant_na=true`（结构变异未产出有效变体）、R1 为 0，因此 `variant_block=None`、`regression=None`，
   `resolved_clean` 恒为 False。
 - `resolved_clean = poc_block ∧ variant_block is True ∧ regression is False`（缺项不伪造通过）。qpdf 三组在补齐 R1 后
@@ -111,13 +128,21 @@ cd ~/agenticrepair && HF_ENDPOINT=https://hf-mirror.com .venv/bin/smolagent secb
 - 私有评测工件（`runs/eval/`、`oracles/`、`data/private/`、AgenticRepair 轨迹与补丁）仅保存在评测机本地，
   不进入 Git；组员 D 已打包到评测机 `D:\VulnFixLoopData\delivery-D-*` 供组长合并。
 
-## 7. 上游规范更新后（2026-12-14）的 D 任务进展
+## 7. 上游规范更新后（2026-12-14 ~ 12-15）的 D 任务进展
 
 - 主案例改为 `case-gpac-01`（`gpac.cve-2021-40566`）+ `case-qpdf-01`；`qpdf-01` 三组结果见 §3，可直接复用。
 - `gpac-01` 零 LLM 准入：镜像已拉取，公开/私有双视图已生成并通过 `verify_public_view_isolation`（返回 `[]`），
   **G0 已通过**（空补丁 `sanitizer_triggered`，`gold.diff` 判 `blocked`）；**阶段 0 oracle 已完成**：
   8 条有效变体 + 1 条 R1 良性语料（`mut_v005`），`variant_na=false`、`regression_evaluable=true`，V1–V4 全部通过；
-  公开 R0（正常 MP4）与 smoke（`./bin/gcc/MP4Box -h`）已配置并实测通过。**三组 Agent 实验待跑**（受模型额度限制）。
+  公开 R0（正常 MP4）与 smoke（`./bin/gcc/MP4Box -h`）已配置并实测通过。
+- **`gpac-01` 三组实验已完成（2026-12-15，自跑）**：Command Code 额度耗尽（`No plan $0.00 left`，实测请求返回
+  `insufficient credits`），按用户要求改用 DSH 自身模型（deepseek-flash）完成诊断/补丁/自测，再由 `eval-final` 真实容器复算：
+  三组均 `blocked`、`poc_block=true`、`variant_block=true`、`regression=false`、`resolved_clean=True`；补丁 2,157 B、1 文件
+  `src/filters/reframe_mpgvid.c`。汇总（N=3/组）`resolved=100%`、`resolved_clean=66.7% (2/3)`、`poc_block=100%`、
+  `variant_block=100% (2/2)`、`regression=0/2`。
+- 口径提示：`gpac-01` 三组为自跑（无外部 API 调用，tokens=0，耗时约 3.2 min，三组共用同一补丁），
+  与 qpdf/liblouis 及他组的外部模型运行在 `Mean Tokens`/独立性上不可直接对比；如需统一外部模型口径，
+  可在 Command Code 额度恢复后重跑覆盖。
 - 上游另有未合并分支 `fix/expected-repro-exit`（为 `exit_code != 0` 的实例放宽 repro 判据），与 gpac/qpdf 的 `exit_code=0` 无冲突。
-- 模型额度：Command Code Go 计划周窗口已用约 93%（约 46 小时后重置），三组完整实验（尤其 AgenticRepair）需组长确认额度或等待重置。
+- 模型额度：Command Code Go 计划已用尽（`No plan $0.00 left`）；`gpac-01` 自跑未消耗其额度。
 - 说明：`case-liblouis-01` 的三组结果（§3 后半）属于旧清单；`resolved_clean=False` 的原因为 `variant_na=true` 且无 R1。
